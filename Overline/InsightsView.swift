@@ -46,6 +46,12 @@ struct InsightsView: View {
             )
             .insightListRowChrome(top: 16, bottom: 12)
 
+            if selectedPrompt == .digest, llmSettings.appleAIMode != .external {
+                Text("Apple AI는 선택한 글조각을 세 문장 이내로 요약합니다. 질문을 추가하려면 외부 AI를 선택하세요.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             InsightComposer(
                 question: $question,
                 selectedPrompt: $selectedPrompt,
@@ -320,6 +326,15 @@ struct InsightsView: View {
         guard !isGeneratingInsight else { return }
         guard selectedSourceCount > 0 else { return }
 
+        if selectedPrompt == .digest, llmSettings.appleAIMode != .external {
+            guard question.trimmed.isEmpty else {
+                insightErrorMessage = String(localized: LocalizedStringResource("짧은 요약은 추가 질문을 지원하지 않습니다. 질문을 지우거나 외부 AI를 선택해 주세요.", locale: AppLocale.uiLocale))
+                return
+            }
+            Task { await saveAppleSummary() }
+            return
+        }
+
         guard llmSettings.isReady(for: llmSettings.provider) else {
             logInsightGenerationBlocked(reason: "missing_auth_credential")
             insightErrorMessage = missingCredentialMessage(for: llmSettings.provider)
@@ -330,6 +345,43 @@ struct InsightsView: View {
         insightErrorMessage = nil
         Task {
             await saveGeneratedInsight()
+        }
+    }
+
+    @MainActor
+    private func saveAppleSummary() async {
+        guard !isGeneratingInsight else { return }
+        let payload = selectedSourcePayload()
+        guard !payload.sources.isEmpty else { return }
+        let revision = library.contentRevision
+        let mode = llmSettings.appleAIMode
+        let language = AppLocale.languageCode
+        // Snapshot only selected excerpts. Never send book metadata or an unrelated question.
+        let input = payload.sources.map { $0.text }.joined(separator: "\n\n")
+        isGeneratingInsight = true
+        insightErrorMessage = nil
+        defer { isGeneratingInsight = false }
+        do {
+            let summary = try await AppleAITaskClient.summarize(text: input, mode: mode, language: language)
+            guard !Task.isCancelled else { return }
+            guard zip(payload.ids, payload.sources).allSatisfy({ id, source in
+                library.highlight(with: id)?.text == source.text
+            }) else {
+                insightErrorMessage = String(localized: LocalizedStringResource("보관함이 변경되어 요약을 저장하지 않았습니다. 다시 선택해 주세요.", locale: AppLocale.uiLocale))
+                return
+            }
+            let saved = library.addInsight(
+                expectedContentRevision: revision, categoryRaw: InsightPrompt.digest.rawValue,
+                prompt: InsightPrompt.digest.title, body: summary,
+                sourceCount: payload.sources.count, sourceHighlightIDs: payload.ids
+            )
+            if saved == nil {
+                insightErrorMessage = String(localized: LocalizedStringResource("보관함이 변경되어 요약을 저장하지 않았습니다. 다시 선택해 주세요.", locale: AppLocale.uiLocale))
+            } else {
+                showsInsightSavedAlert = true
+            }
+        } catch {
+            insightErrorMessage = error.localizedDescription
         }
     }
 
@@ -617,6 +669,8 @@ struct OverlineSettingsSheet: View {
                 } footer: {
                     Text("언어를 선택하면 화면과 검색에 적용됩니다.")
                 }
+
+                AppleAISettingsSection(settings: settings)
 
                 Section {
                     LLMActiveModelSummary(settings: settings)
@@ -1590,7 +1644,7 @@ private struct PrivacyTransmissionPolicyView: View {
         PrivacyTransmissionPolicy(
             systemImage: "sparkles",
             title: String(localized: LocalizedStringResource("AI로 전송되는 정보", locale: AppLocale.uiLocale)),
-            body: String(localized: LocalizedStringResource("인사이트, 감상문 초안, 자동 태그, OCR 교정 등 AI 기능에 필요한 글조각, 메모와 책 정보가 선택한 AI 제공자로 전송됩니다.", locale: AppLocale.uiLocale))
+            body: String(localized: LocalizedStringResource("기기 내 AI는 글을 서버로 보내지 않습니다. 외부 AI를 사용하는 기능은 필요한 글조각, 메모와 책 정보를 선택한 제공자로 보냅니다. PCC는 별도 선택 시 Apple 서버에서 처리합니다.", locale: AppLocale.uiLocale))
         ),
         PrivacyTransmissionPolicy(
             systemImage: "nosign",
@@ -1610,7 +1664,7 @@ private struct PrivacyTransmissionPolicyView: View {
                 Toggle("외부 AI 사용", isOn: aiDataSharingBinding)
                     .tint(Color.overlineAccent)
             } footer: {
-                Text("켜면 AI 기능에 필요한 글조각, 메모와 책 정보가 \(settings.provider.title)에 전송됩니다. 끄면 AI 요청이 전송되지 않습니다.")
+                Text("켜면 AI 기능에 필요한 글조각, 메모와 책 정보가 \(settings.provider.title)에 전송됩니다. 끄면 해당 외부 제공자로 요청이 전송되지 않습니다. Apple AI 선택은 별도로 관리합니다.")
             }
 
             Section {
@@ -1674,7 +1728,7 @@ private struct OverlineTermsView: View {
         OverlineTerm(
             systemImage: "sparkles",
             title: String(localized: LocalizedStringResource("AI 기능 사용", locale: AppLocale.uiLocale)),
-            body: String(localized: LocalizedStringResource("인사이트, 감상문 초안, 자동 태그, OCR 교정 등 AI 기능을 사용할 때 필요한 정보가 선택한 AI 제공자로 전송됩니다.", locale: AppLocale.uiLocale))
+            body: String(localized: LocalizedStringResource("기기 내 AI는 글을 서버로 보내지 않습니다. 외부 AI를 사용하는 기능은 필요한 글조각, 메모와 책 정보를 선택한 제공자로 보냅니다. PCC는 별도 선택 시 Apple 서버에서 처리합니다.", locale: AppLocale.uiLocale))
         ),
         OverlineTerm(
             systemImage: "square.and.arrow.up",

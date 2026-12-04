@@ -125,6 +125,25 @@ struct LLMTagProviderConfiguration: Equatable {
 @MainActor
 @Observable
 final class LLMSettingsStore {
+    var appleAIMode: AppleAIMode {
+        didSet { UserDefaults.standard.set(appleAIMode.rawValue, forKey: "overline.appleAI.mode") }
+    }
+
+    var tagConfiguration: AITagConfiguration? {
+        if appleAIMode != .external {
+            return .apple(appleAIMode, language: AppLocale.languageCode)
+        }
+        return activeConfiguration.map { .external($0) }
+    }
+
+    func handleRequestError(_ error: Error, configuration: AITagConfiguration) {
+        if case .external(let config) = configuration { handleRequestError(error, configuration: config) }
+    }
+
+    func handleRequestSuccess(configuration: AITagConfiguration) {
+        if case .external(let config) = configuration { handleRequestSuccess(configuration: config) }
+    }
+
     var provider: LLMProvider {
         didSet {
             guard provider != oldValue else { return }
@@ -141,6 +160,7 @@ final class LLMSettingsStore {
 
     init() {
         let defaults = UserDefaults.standard
+        appleAIMode = AppleAIMode(rawValue: defaults.string(forKey: "overline.appleAI.mode") ?? "") ?? .external
         Self.purgeLegacySubscriptionCredentials(defaults: defaults)
         if
             let rawProvider = defaults.string(forKey: Self.providerKey),

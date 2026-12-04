@@ -2,22 +2,38 @@ import Foundation
 
 nonisolated enum AutomaticOCRCorrectionValidator {
     static func validatedCorrection(originalText: String, candidateText: String) -> String? {
+        if case .accepted(let candidate) = evaluate(originalText: originalText, candidateText: candidateText) {
+            return candidate
+        }
+        return nil
+    }
+
+    enum Verdict: Equatable {
+        case accepted(String)
+        /// The first failing check, for logs. Never contains captured or generated text.
+        case rejected(reason: String)
+    }
+
+    static func evaluate(originalText: String, candidateText: String) -> Verdict {
         let original = normalizedText(originalText)
         let candidate = normalizedText(candidateText)
 
-        guard !original.isEmpty, !candidate.isEmpty, original != candidate else { return nil }
-        guard !hasSuspiciousHeading(candidate) else { return nil }
+        guard !original.isEmpty, !candidate.isEmpty else { return .rejected(reason: "empty") }
+        guard original != candidate else { return .rejected(reason: "unchanged") }
+        guard !hasSuspiciousHeading(candidate) else { return .rejected(reason: "heading") }
 
         let lengthRatio = Double(candidate.count) / Double(max(original.count, 1))
-        guard (0.92...1.08).contains(lengthRatio) else { return nil }
+        guard (0.92...1.08).contains(lengthRatio) else { return .rejected(reason: "length") }
 
         let originalComparable = comparableText(original)
         let candidateComparable = comparableText(candidate)
-        guard !originalComparable.isEmpty, !candidateComparable.isEmpty else { return nil }
+        guard !originalComparable.isEmpty, !candidateComparable.isEmpty else {
+            return .rejected(reason: "empty_comparable")
+        }
 
         let comparableRatio = Double(candidateComparable.count) / Double(max(originalComparable.count, 1))
-        guard (0.95...1.05).contains(comparableRatio) else { return nil }
-        guard digitRuns(in: original) == digitRuns(in: candidate) else { return nil }
+        guard (0.95...1.05).contains(comparableRatio) else { return .rejected(reason: "comparable_length") }
+        guard digitRuns(in: original) == digitRuns(in: candidate) else { return .rejected(reason: "digits") }
 
         let maximumCount = max(originalComparable.count, candidateComparable.count)
         let maximumDistance = min(12, max(2, Int(ceil(Double(maximumCount) * 0.04))))
@@ -26,12 +42,12 @@ nonisolated enum AutomaticOCRCorrectionValidator {
             Array(candidateComparable),
             limit: maximumDistance
         )
-        guard distance <= maximumDistance else { return nil }
+        guard distance <= maximumDistance else { return .rejected(reason: "edit_distance") }
 
         let sentenceDelta = abs(sentenceBoundaryCount(in: original) - sentenceBoundaryCount(in: candidate))
-        guard sentenceDelta <= 1 else { return nil }
+        guard sentenceDelta <= 1 else { return .rejected(reason: "sentence_boundaries") }
 
-        return candidate
+        return .accepted(candidate)
     }
 
     private static func normalizedText(_ text: String) -> String {

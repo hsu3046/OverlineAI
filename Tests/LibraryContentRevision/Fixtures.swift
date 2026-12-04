@@ -33,3 +33,8 @@ nonisolated final class UserDefaults: @unchecked Sendable {
         _ = lock.withLock { values.removeValue(forKey: key) }
     }
 }
+
+// Library tests use a deterministic locale without app/widget preferences.
+nonisolated enum AppLocale {
+    static var uiLocale: Locale { Locale(identifier: "ko") }
+}
