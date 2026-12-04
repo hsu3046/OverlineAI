@@ -424,7 +424,7 @@ struct HighlightEditorSheet: View {
         let trimmedText = snapshot.text.trimmed
         guard !trimmedText.isEmpty else { return }
 
-        guard let configuration = llmSettings.activeConfiguration else {
+        guard let configuration = llmSettings.tagConfiguration else {
             showAIAlert(title: String(localized: LocalizedStringResource("AI 태그", locale: AppLocale.uiLocale)), message: selectedAISetupMessage)
             return
         }
@@ -438,11 +438,9 @@ struct HighlightEditorSheet: View {
             defer { isRegeneratingTags = false }
 
             do {
-                let suggestedTags = try await LLMInsightClient().generateTags(
-                    LLMTagRequest(
-                        provider: configuration.provider,
-                        modelID: configuration.modelID,
-                        credential: configuration.credential,
+                let suggestedTags = try await AppleAITaskClient.generateTags(
+                    AITagRequest(
+                        configuration: configuration,
                         bookTitle: book?.title ?? "",
                         bookAuthor: book?.author ?? "",
                         bookSummary: book?.summary ?? "",

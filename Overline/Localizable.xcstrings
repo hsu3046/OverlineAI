@@ -8529,6 +8529,413 @@
           }
         }
       }
+    },
+    "이 기기에서는 Apple AI를 사용할 수 없습니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスではApple AIを利用できません。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AI is unavailable on this device."
+          }
+        }
+      }
+    },
+    "설정에서 Apple Intelligence를 켜 주세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定でApple Intelligenceをオンにしてください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on Apple Intelligence in Settings."
+          }
+        }
+      }
+    },
+    "Apple AI 모델을 준비 중입니다. 잠시 후 다시 시도해 주세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AIモデルを準備中です。しばらくしてから再試行してください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Apple AI model is getting ready. Try again shortly."
+          }
+        }
+      }
+    },
+    "Apple AI가 선택한 언어를 지원하지 않습니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AIは選択した言語に対応していません。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AI does not support the selected language."
+          }
+        }
+      }
+    },
+    "기기 내 AI는 iOS 26 이상, PCC는 iOS 27 이상이 필요합니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンデバイスAIにはiOS 26以降、PCCにはiOS 27以降が必要です。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On-device AI requires iOS 26 or later; PCC requires iOS 27 or later."
+          }
+        }
+      }
+    },
+    "PCC 승인 및 앱 업데이트를 기다리고 있습니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCCの承認とアプリのアップデートを待っています。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCC approval and an app update are required."
+          }
+        }
+      }
+    },
+    "PCC 사용 한도에 도달했습니다. 나중에 다시 시도하거나 기기 내 AI를 선택해 주세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCCの利用上限に達しました。後で再試行するか、オンデバイスAIを選択してください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCC usage limit reached. Try later or select on-device AI."
+          }
+        }
+      }
+    },
+    "PCC에 연결할 수 없습니다. 연결 상태를 확인해 주세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCCに接続できません。接続状況を確認してください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot connect to PCC. Check your connection."
+          }
+        }
+      }
+    },
+    "Apple AI로 처리하기에는 글이 깁니다. 글조각을 적게 선택해 주세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AIで処理するには文章が長すぎます。選択する抜き書きを減らしてください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The text is too long for Apple AI. Select fewer excerpts."
+          }
+        }
+      }
+    },
+    "처리할 글이 없습니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "処理する文章がありません。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no text to process."
+          }
+        }
+      }
+    },
+    "Apple AI가 결과를 만들지 못했습니다. 원문은 유지됩니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AIで結果を生成できませんでした。原文は保持されます。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AI could not generate a result. The original text is preserved."
+          }
+        }
+      }
+    },
+    "보관함이 변경되어 요약을 저장하지 않았습니다. 다시 선택해 주세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ライブラリが変更されたため要約を保存しませんでした。選択し直してください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The library changed, so the summary was not saved. Select the excerpts again."
+          }
+        }
+      }
+    },
+    "짧은 요약은 추가 질문을 지원하지 않습니다. 질문을 지우거나 외부 AI를 선택해 주세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短い要約では追加の質問に対応していません。質問を消すか、外部AIを選択してください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Short summaries do not support additional questions. Clear the question or select external AI."
+          }
+        }
+      }
+    },
+    "Apple AI는 선택한 글조각을 세 문장 이내로 요약합니다. 질문을 추가하려면 외부 AI를 선택하세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AIは選択した抜き書きを3文以内で要約します。質問を追加する場合は外部AIを選択してください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AI summarizes selected excerpts in up to three sentences. Select external AI to add a question."
+          }
+        }
+      }
+    },
+    "태그·짧은 요약": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タグ・短い要約"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tags and short summaries"
+          }
+        }
+      }
+    },
+    "기존 외부 AI 사용": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "既存の外部AIを使用"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use existing external AI"
+          }
+        }
+      }
+    },
+    "Apple 기기 내 AI": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AppleオンデバイスAI"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple on-device AI"
+          }
+        }
+      }
+    },
+    "사용 가능 상태 새로고침": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用状況を更新"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh availability"
+          }
+        }
+      }
+    },
+    "Apple AI 사용 가능": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AIを利用できます"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple AI is available"
+          }
+        }
+      }
+    },
+    "PCC 사용 한도에 가까워지고 있습니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCCの利用上限に近づいています。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCC is approaching its usage limit."
+          }
+        }
+      }
+    },
+    "기기 내 AI는 글을 서버로 보내지 않습니다. PCC를 선택하면 태그에는 글조각과 메모, 요약에는 선택한 글조각을 Apple 서버로 보냅니다. 실패해도 다른 AI로 자동 전환하지 않습니다. 다른 인사이트와 독서 초안은 기존 외부 AI 설정을 사용합니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンデバイスAIは文章をサーバーに送信しません。PCCを選択すると、タグ生成には抜き書きとメモ、要約には選択した抜き書きをAppleのサーバーに送信します。失敗しても他のAIに自動で切り替わりません。他のインサイトと読書記録の下書きには既存の外部AI設定を使用します。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On-device AI does not send text to a server. Selecting PCC sends excerpts and memos for tags, or selected excerpts for summaries, to Apple servers. Failures never switch to another AI automatically. Other insights and reading drafts use the existing external AI settings."
+          }
+        }
+      }
+    },
+    "기기 내 AI는 글을 서버로 보내지 않습니다. 외부 AI를 사용하는 기능은 필요한 글조각, 메모와 책 정보를 선택한 제공자로 보냅니다. PCC는 별도 선택 시 Apple 서버에서 처리합니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンデバイスAIは文章をサーバーに送信しません。外部AIを使う機能は必要な抜き書き、メモ、書籍情報を選択した提供者に送信します。PCCは個別に選択した場合にAppleのサーバーで処理します。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On-device AI does not send text to a server. External AI features send required excerpts, memos and book details to the selected provider. PCC processes text on Apple servers when selected separately."
+          }
+        }
+      }
+    },
+    "켜면 AI 기능에 필요한 글조각, 메모와 책 정보가 %@에 전송됩니다. 끄면 해당 외부 제공자로 요청이 전송되지 않습니다. Apple AI 선택은 별도로 관리합니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンにするとAI機能に必要な抜き書き、メモ、書籍情報が%@に送信されます。オフにするとその外部提供者へのリクエストを停止します。Apple AIは別に設定します。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When enabled, excerpts, memos and book details needed for AI features are sent to %@. Turning this off stops requests to that external provider. Apple AI is configured separately."
+          }
+        }
+      }
+    },
+    "글은 저장됐어요. Apple AI 모델을 준비 중이라 태그는 나중에 편집 화면에서 만들 수 있어요.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文章を保存しました。Apple AIのモデルを準備中のため、タグは後で編集画面から作成できます。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text saved. The Apple AI model is still getting ready, so you can add tags later in the editor."
+          }
+        }
+      }
     }
   },
   "version": "1.3"

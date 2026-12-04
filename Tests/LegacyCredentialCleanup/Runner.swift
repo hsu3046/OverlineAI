@@ -1,5 +1,10 @@
 import Foundation
 
+nonisolated enum AppLocale {
+    static var uiLocale: Locale { Locale(identifier: "ko") }
+    static var languageCode: String { "ko" }
+}
+
 // Isolate the production settings store from the rest of the app's networking helpers.
 extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
