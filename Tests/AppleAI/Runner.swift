@@ -42,6 +42,11 @@ struct Runner {
     static func main() async throws {
         precondition(!AppleAIPolicy.pccEnabledInBuild)
         precondition(AppleAIPolicy.normalizedTags(["#本", "本", "BOOK", "book", "", "bad\ntag"]) == ["本", "BOOK"])
+        // Multiword topics stay one tag after the whitespace/comma re-split used when saving.
+        let multiword = AppleAIPolicy.normalizedTags(["artificial intelligence", "人工 知能", "a, b"])
+        precondition(multiword == ["artificialintelligence", "人工知能", "ab"])
+        // Same separators CapturedHighlightMetadata.normalizedTags(from:) splits on.
+        precondition(multiword.joined(separator: " ").split(whereSeparator: { $0.isWhitespace || $0 == "," }).count == 3)
         try AppleAIPolicy.validateInput(String(repeating: "あ", count: 1_333), cloud: false)
         do {
             try AppleAIPolicy.validateInput(String(repeating: "あ", count: 1_334), cloud: false)

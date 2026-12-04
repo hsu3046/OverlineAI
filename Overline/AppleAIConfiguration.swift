@@ -23,9 +23,12 @@ nonisolated enum AppleAIPolicy {
     static func normalizedTags(_ values: [String]) -> [String] {
         var seen = Set<String>()
         return Array(values.compactMap { value -> String? in
-            let tag = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.contains(where: { $0.isNewline }) else { return nil }
+            // Saved tags are re-split on whitespace and commas (CapturedHighlightMetadata.normalizedTags),
+            // so a multiword topic must become one token here, as the external-AI normalizer does.
+            let tag = value.replacingOccurrences(of: #"[\s,]+"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-            guard !tag.isEmpty, tag.count <= 30, !tag.contains(where: { $0.isNewline }),
+            guard !tag.isEmpty, tag.count <= 30,
                   seen.insert(tag.lowercased()).inserted else { return nil }
             return tag
         }.prefix(5))
