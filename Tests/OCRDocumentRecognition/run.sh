@@ -13,7 +13,7 @@ assembler = source[source.index('struct OCRTextAssembler {'):source.index('filep
 (Path(sys.argv[2]) / 'Assembler.swift').write_text('import Foundation\n' + boundary + assembler)
 PY
 xcrun swiftc -swift-version 5 -parse-as-library \
-    "$ROOT/Overline/AppLocale.swift" \
+    "$ROOT/Overline/AppLocale.swift" "$ROOT/WidgetShared/WidgetData.swift" \
     "$ROOT/Overline/OCRDocumentRecognizer.swift" "$ROOT/Overline/OCRLineJoiner.swift" \
     "$ROOT/Overline/OCRVerticalSelection.swift" "$BUILD_DIR/Assembler.swift" \
     "$ROOT/Overline/OCRHighlighterGesture.swift" \
