@@ -733,7 +733,8 @@ struct LLMInsightClient {
                 .replacingOccurrences(of: "#", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}」』\"'`"))
-                .replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+                // Whitespace and commas split saved tags, so none may remain inside one tag.
+                .replacingOccurrences(of: #"[\s,]+"#, with: "", options: .regularExpression)
 
             guard normalized.count >= 2, normalized.count <= 20 else { continue }
             guard !genericTags.contains(normalized) else { continue }

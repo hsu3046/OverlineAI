@@ -877,7 +877,7 @@ struct CaptureView: View {
     }
 
     private func scheduleAutomaticTagGeneration(for highlightID: Highlight.ID, mayRetry: Bool = true) {
-        guard let configuration = llmSettings.activeConfiguration else {
+        guard let configuration = llmSettings.tagConfiguration else {
             captureMetricsLogger.info("auto_tags_skipped reason=no_provider")
             return
         }
@@ -896,10 +896,8 @@ struct CaptureView: View {
         let originalTags = highlight.tags
         let contentRevision = library.contentRevision
 
-        let request = LLMTagRequest(
-            provider: configuration.provider,
-            modelID: configuration.modelID,
-            credential: configuration.credential,
+        let request = AITagRequest(
+            configuration: configuration,
             bookTitle: book.title,
             bookAuthor: book.author,
             bookSummary: book.summary,
@@ -910,16 +908,16 @@ struct CaptureView: View {
         )
 
         captureMetricsLogger.info(
-            "auto_tags_requested provider=\(configuration.provider.rawValue, privacy: .public) model=\(configuration.modelID, privacy: .public)"
+            "auto_tags_requested provider=\(configuration.providerID, privacy: .public) model=\(configuration.modelID, privacy: .public)"
         )
 
         Task { @MainActor in
             do {
-                let generatedTags = try await LLMInsightClient().generateTags(request)
+                let generatedTags = try await AppleAITaskClient.generateTags(request)
                 guard library.contentRevision == contentRevision else { return }
                 llmSettings.handleRequestSuccess(configuration: configuration)
                 guard !generatedTags.isEmpty else {
-                    captureMetricsLogger.info("auto_tags_empty provider=\(configuration.provider.rawValue, privacy: .public)")
+                    captureMetricsLogger.info("auto_tags_empty provider=\(configuration.providerID, privacy: .public)")
                     throw LLMInsightError.emptyResponse
                 }
 
@@ -964,14 +962,14 @@ struct CaptureView: View {
                     captureMessage = .tagsSuggested
                 }
                 captureMetricsLogger.info(
-                    "auto_tags_applied provider=\(configuration.provider.rawValue, privacy: .public) count=\(generatedTags.count, privacy: .public)"
+                    "auto_tags_applied provider=\(configuration.providerID, privacy: .public) count=\(generatedTags.count, privacy: .public)"
                 )
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError),
                       library.contentRevision == contentRevision else { return }
                 llmSettings.handleRequestError(error, configuration: configuration)
                 captureMetricsLogger.error(
-                    "auto_tags_failed provider=\(configuration.provider.rawValue, privacy: .public) error=\(String(describing: type(of: error)), privacy: .public)"
+                    "auto_tags_failed provider=\(configuration.providerID, privacy: .public) error=\(String(describing: type(of: error)), privacy: .public)"
                 )
                 let isTransient: Bool
                 if let error = error as? LLMInsightError {
@@ -992,7 +990,15 @@ struct CaptureView: View {
                     guard library.contentRevision == contentRevision else { return }
                     scheduleAutomaticTagGeneration(for: highlightID, mayRetry: false)
                 } else if amendTargetHighlightID == highlightID {
-                    captureMessage = .error(String(localized: LocalizedStringResource("글은 저장됐지만 AI 태그를 만들지 못했어요. 네트워크와 API 설정을 확인해 주세요.", locale: AppLocale.uiLocale)))
+                    if case AppleAIError.notReady = error {
+                        // Apple downloads or updates the model in the background (it took ~30 min on
+                        // 2026-12-04). That is not a failure of this capture, so guide instead of alarming.
+                        captureMessage = .guidance(String(localized: LocalizedStringResource("글은 저장됐어요. Apple AI 모델을 준비 중이라 태그는 나중에 편집 화면에서 만들 수 있어요.", locale: AppLocale.uiLocale)))
+                    } else if error is AppleAIError {
+                        captureMessage = .error(error.localizedDescription)
+                    } else {
+                        captureMessage = .error(String(localized: LocalizedStringResource("글은 저장됐지만 AI 태그를 만들지 못했어요. 네트워크와 API 설정을 확인해 주세요.", locale: AppLocale.uiLocale)))
+                    }
                 }
             }
         }
