@@ -642,6 +642,7 @@ struct OverlineSettingsSheet: View {
     @State private var customModelProviders: Set<LLMProvider> = []
     @State private var customModelDrafts: [LLMProvider: String] = [:]
     @State private var languageSelection = AppLocale.languageSelection
+    @AppStorage(CaptureReaderMarkPreference.key) private var detectsReaderMarks = true
 
     init(
         settings: LLMSettingsStore,
@@ -668,6 +669,15 @@ struct OverlineSettingsSheet: View {
                     Text("언어")
                 } footer: {
                     Text("언어를 선택하면 화면과 검색에 적용됩니다.")
+                }
+
+                Section {
+                    Toggle("이미 표시한 부분 찾기", isOn: $detectsReaderMarks)
+                        .settingsRowSeparator()
+                } header: {
+                    Text("글 캡처")
+                } footer: {
+                    Text("촬영하거나 사진을 불러오면 형광펜이나 밑줄로 표시한 부분을 찾아 미리 보여 줍니다. '표시한 글 저장'을 눌러야 저장됩니다.")
                 }
 
                 AppleAISettingsSection(settings: settings)

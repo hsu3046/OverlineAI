@@ -22,6 +22,7 @@
 - [로컬 페이지 낭독](LOCAL_PAGE_READER.md)
 - [로컬 TTS](LOCAL_TTS.md)
 - [OCR 자동 교정](LOCAL_OCR_AUTOCORRECTION.md)
+- [이미 표시한 부분 찾기](READER_MARK_DETECTION.md)
 - [자동 태그](AUTOMATIC_TAGGING.md)
 - [커뮤니티](COMMUNITY.md)
 

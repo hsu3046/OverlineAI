@@ -6,6 +6,11 @@ import UIKit
 
 private let captureMetricsLogger = Logger(subsystem: "vote.aib.bzogak", category: "CaptureMetrics")
 
+/// Settings → Capture: offer highlighter/underline marks already on a photographed page (default on).
+enum CaptureReaderMarkPreference {
+    static let key = "capture.detectsReaderMarks"
+}
+
 struct CaptureView: View {
     @Environment(\.captureTutorial) private var tutorial
     let cameraScanner: CameraTextScanner
@@ -1204,6 +1209,7 @@ private struct CaptureStage: View {
     @State private var primaryCaptureMode: CameraPrimaryCaptureMode = .live
     @State private var isWholePageRecognitionPending = false
     @State private var primaryCaptureTimeoutTask: Task<Void, Never>?
+    @AppStorage(CaptureReaderMarkPreference.key) private var detectsReaderMarks = true
 
     private var hasSelectableFrame: Bool {
         cameraScanner.isImportedPhoto || cameraScanner.canUseLiveCamera
@@ -1228,6 +1234,14 @@ private struct CaptureStage: View {
                             .overlay(Color.black.opacity(0.12))
                             .transition(.opacity.animation(.easeOut(duration: 0.10)))
                             .allowsHitTesting(false)
+                    }
+
+                    if showsReaderMarkSuggestion, let suggestion = cameraScanner.readerMarkSuggestion {
+                        ConfirmedCameraHighlightOverlay(
+                            lines: suggestion.fragments,
+                            tone: selectedTone,
+                            isSuggestion: true
+                        )
                     }
 
                     ConfirmedCameraHighlightOverlay(
@@ -1387,12 +1401,14 @@ private struct CaptureStage: View {
                     primaryCaptureMode = .frozen
                 }
                 setCameraFeedbackPhase(.idle)
+                startReaderMarkDetectionIfEnabled()
             }
             .onChange(of: importedPhotoRevision) { _, _ in
                 tutorial?.advance(from: .capture, to: .selection)
                 resetLockedCameraCapture()
                 previousDragLocation = nil
                 primaryCaptureMode = .frozen
+                startReaderMarkDetectionIfEnabled()
             }
             .overlay(alignment: .top) {
                 VStack {
@@ -1440,6 +1456,7 @@ private struct CaptureStage: View {
                                 isBusy: isPrimaryCaptureBusy,
                                 showsRetake: primaryCaptureMode != .live,
                                 showsGuidance: !cameraFeedbackPhase.isVisible && !cameraScanner.isAnalyzingText && !isRecognizingText,
+                                markedPassageCount: showsReaderMarkSuggestion ? cameraScanner.readerMarkSuggestion?.passageCount ?? 0 : 0,
                                 canErase: canEraseCameraSelection,
                                 primaryAction: {
                                     performPrimaryCaptureAction(in: proxy.size)
@@ -1490,7 +1507,34 @@ private struct CaptureStage: View {
 
     private var primaryCaptureAction: CameraPrimaryCaptureAction {
         guard primaryCaptureMode != .live else { return .capture }
-        return pendingCameraGestures.isEmpty ? .wholePage : .selectedText
+        if !pendingCameraGestures.isEmpty { return .selectedText }
+        return showsReaderMarkSuggestion ? .markedText : .wholePage
+    }
+
+    /// The reader-mark suggestion is visible only on an untouched frozen page: any drawing replaces it.
+    private var showsReaderMarkSuggestion: Bool {
+        cameraScanner.readerMarkSuggestion != nil &&
+            primaryCaptureMode == .frozen &&
+            !isCaptureLocked &&
+            pendingCameraGestures.isEmpty &&
+            activeHighlighterPoints.isEmpty &&
+            !pendingCameraCommit &&
+            !isWholePageRecognitionPending &&
+            pendingCameraCommitTask == nil
+    }
+
+    private func startReaderMarkDetectionIfEnabled() {
+        guard detectsReaderMarks, primaryCaptureMode == .frozen, !isCaptureLocked else { return }
+        cameraScanner.detectReaderMarks()
+    }
+
+    private func saveReaderMarkSuggestion() {
+        guard showsReaderMarkSuggestion else { return }
+        let selectedIDs = cameraScanner.acceptReaderMarkSuggestion()
+        guard !selectedIDs.isEmpty else { return }
+        captureMetricsLogger.info("reader_marks_saved fragment_count=\(selectedIDs.count, privacy: .public)")
+        selectedCameraLineIDs = selectedIDs
+        commitPendingCameraSelection()
     }
 
     private var isPrimaryCaptureBusy: Bool {
@@ -1513,6 +1557,8 @@ private struct CaptureStage: View {
             captureCurrentFrame()
         case .wholePage:
             beginWholePageRecognition()
+        case .markedText:
+            saveReaderMarkSuggestion()
         case .selectedText:
             break
         }
@@ -1895,7 +1941,7 @@ private struct CaptureStage: View {
     }
 
     private var canEraseCameraSelection: Bool {
-        !confirmedCameraLines.isEmpty || !pendingCameraGestures.isEmpty ||
+        showsReaderMarkSuggestion || !confirmedCameraLines.isEmpty || !pendingCameraGestures.isEmpty ||
             !activeHighlighterPoints.isEmpty || !selectedCameraLineIDs.isEmpty ||
             pendingCameraCommit || isWholePageRecognitionPending || pendingCameraCommitTask != nil
     }
@@ -1904,6 +1950,7 @@ private struct CaptureStage: View {
         guard canEraseCameraSelection else { return }
         // Keep the photographed page and persisted highlights; cancel only screen selection work.
         let hasFrozenFrame = cameraScanner.frozenFrameImage != nil
+        cameraScanner.dismissReaderMarkSuggestion()
         resetLockedCameraCapture()
         previousDragLocation = nil
         selectedLineIDs.removeAll()
@@ -2086,6 +2133,8 @@ private struct CaptureStage: View {
     }
 
     private func beginCameraStroke(at point: CGPoint, in size: CGSize) {
+        // Drawing is the reader's own choice; it replaces the reader-mark suggestion.
+        cameraScanner.dismissReaderMarkSuggestion()
         cancelPendingCameraCommit()
         cancelPendingCameraMiss()
         cancelDelayedCameraRecognition()
@@ -2706,6 +2755,8 @@ private struct CapturedLine: View {
 private struct ConfirmedCameraHighlightOverlay: View {
     let lines: [CameraRecognizedTextLine]
     let tone: StickyTone
+    /// A reader-mark suggestion is drawn lighter with a dashed outline: found, not yet saved.
+    var isSuggestion = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -2719,6 +2770,15 @@ private struct ConfirmedCameraHighlightOverlay: View {
 
                 for line in lines {
                     let path = confirmedHighlightPath(for: line, in: size)
+                    if isSuggestion {
+                        highlightContext.fill(path, with: .color(tone.paper.opacity(0.12)))
+                        highlightContext.stroke(
+                            path,
+                            with: .color(tone.paper.opacity(0.95)),
+                            style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+                        )
+                        continue
+                    }
                     glowContext.fill(
                         path,
                         with: .color(tone.paper.opacity(0.08))
@@ -2953,12 +3013,14 @@ private enum CameraPrimaryCaptureMode: Equatable {
 private enum CameraPrimaryCaptureAction: Equatable {
     case capture
     case wholePage
+    case markedText
     case selectedText
 
     var title: String {
         switch self {
         case .capture: String(localized: LocalizedStringResource("글 캡처", locale: AppLocale.uiLocale))
         case .wholePage: String(localized: LocalizedStringResource("모든 글 저장", locale: AppLocale.uiLocale))
+        case .markedText: String(localized: LocalizedStringResource("표시한 글 저장", locale: AppLocale.uiLocale))
         case .selectedText: String(localized: LocalizedStringResource("자동 저장", locale: AppLocale.uiLocale))
         }
     }
@@ -2967,6 +3029,7 @@ private enum CameraPrimaryCaptureAction: Equatable {
         switch self {
         case .capture: "camera.fill"
         case .wholePage: "doc.text.magnifyingglass"
+        case .markedText: "highlighter"
         case .selectedText: "checkmark"
         }
     }
@@ -2980,6 +3043,7 @@ private struct CameraPrimaryCaptureControls: View {
     let isBusy: Bool
     let showsRetake: Bool
     let showsGuidance: Bool
+    var markedPassageCount = 0
     let canErase: Bool
     let primaryAction: () -> Void
     let retakeAction: () -> Void
@@ -2988,14 +3052,20 @@ private struct CameraPrimaryCaptureControls: View {
     var body: some View {
         VStack(spacing: 20) {
             if action != .capture && showsGuidance && tutorial?.step != .selection {
-                Text("밑줄이나 네모를 그려서 원하는 문장을 선택")
-                    .font(.overline(.footnote, weight: .regular))
-                    .foregroundStyle(Color.overlineMutedInk)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: Capsule())
-                    .allowsHitTesting(false)
+                Group {
+                    if action == .markedText {
+                        Text("이미 표시한 \(markedPassageCount)곳을 찾았어요 · 직접 그으면 바뀌어요")
+                    } else {
+                        Text("밑줄이나 네모를 그려서 원하는 문장을 선택")
+                    }
+                }
+                .font(.overline(.footnote, weight: .regular))
+                .foregroundStyle(Color.overlineMutedInk)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+                .allowsHitTesting(false)
             }
 
             captureButtons
