@@ -61,6 +61,18 @@ struct Runner {
         try require(select(page, marked: ["0": "창가에 앉아", "1": "마음에 남는"]) == "창가에 앉아마음에 남는",
                     "a mark continuing on the next line is one passage")
         try require(select(page, marked: ["0": "오"]) == "", "a single marked glyph is noise")
+        // A reader who lifts the pen inside one sentence still marked most of it: coverage counts every run together.
+        // "마음에 남는 문장을" (8/17) and "옮겨 적었다." (6/17) are each < 70%, together 82%.
+        let liftedLine = "마음에 남는 문장을 천천히 옮겨 적었다."
+        var liftedFlags = Array(repeating: false, count: liftedLine.count)
+        for phrase in ["마음에 남는 문장을", "옮겨 적었다."] {
+            let range = liftedLine.range(of: phrase)!
+            let lower = liftedLine.distance(from: liftedLine.startIndex, to: range.lowerBound)
+            for index in lower..<(lower + phrase.count) { liftedFlags[index] = true }
+        }
+        let lifted = OCRMarkSelection.passages(lines: [OCRMarkSelectionLine(id: "0", text: liftedLine)], marks: ["0": liftedFlags])
+        try require(lifted.count == 1 && lifted[0].slices.map { String(Array(liftedLine)[$0.range]) } == [liftedLine],
+                    "runs that together cover ≥70% of one sentence save the whole sentence without an elision: \(lifted)")
         try require(select(["生産性の飛躍はそれ自体では私たちを自由にしない。", "それが教訓だ。"],
                            marked: ["0": "生産性の飛躍はそれ自体では私たちを自由に"]) == "生産性の飛躍はそれ自体では私たちを自由にしない。",
                     "Japanese sentence expansion")

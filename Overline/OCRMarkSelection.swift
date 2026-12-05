@@ -74,24 +74,37 @@ nonisolated enum OCRMarkSelection {
         }
         let sentences = tokens(in: document, unit: .sentence).map { trimmed($0, in: characters) }.filter { !$0.isEmpty }
 
-        var passages: [Range<Int>] = runs.compactMap { run in
+        // Coverage is always measured against every mark on the page together: a reader who lifts the pen
+        // mid-word or mid-sentence still marked that word or sentence.
+        func markedFraction(of range: Range<Int>, in marks: [Bool]) -> Double {
+            let glyphs = range.filter { !characters[$0].isWhitespace }
+            return Double(glyphs.filter { marks[$0] }.count) / Double(max(glyphs.count, 1))
+        }
+        var runMarks = Array(repeating: false, count: characters.count)
+        for run in runs { for index in run { runMarks[index] = true } }
+
+        // Snap to whole words: keep a word the marks mostly cover, drop one they barely touch.
+        let snappedRuns: [Range<Int>] = runs.compactMap { run in
             var lower = run.lowerBound
             var upper = run.upperBound
-            // Snap to whole words: keep a word the mark mostly covers, drop one it barely touches.
             if let word = words.first(where: { $0.contains(lower) }) {
-                lower = coverage(of: run, in: word) >= 0.5 ? word.lowerBound : word.upperBound
+                lower = markedFraction(of: word, in: runMarks) >= 0.5 ? word.lowerBound : word.upperBound
             }
             if let word = words.first(where: { $0.contains(upper - 1) }) {
-                upper = coverage(of: run, in: word) >= 0.5 ? word.upperBound : word.lowerBound
+                upper = markedFraction(of: word, in: runMarks) >= 0.5 ? word.upperBound : word.lowerBound
             }
-            guard lower < upper else { return nil }
-            let snapped = lower..<upper
-            for sentence in sentences where sentence.overlaps(snapped) {
-                let covered = glyphCount(sentence.clamped(to: snapped))
-                if Double(covered) / Double(max(glyphCount(sentence), 1)) >= sentenceCoverage {
-                    lower = min(lower, sentence.lowerBound)
-                    upper = max(upper, sentence.upperBound)
-                }
+            return lower < upper ? lower..<upper : nil
+        }
+        var snappedMarks = Array(repeating: false, count: characters.count)
+        for run in snappedRuns { for index in run { snappedMarks[index] = true } }
+        let wholeSentences = sentences.filter { markedFraction(of: $0, in: snappedMarks) >= sentenceCoverage }
+
+        var passages: [Range<Int>] = snappedRuns.compactMap { run in
+            var lower = run.lowerBound
+            var upper = run.upperBound
+            for sentence in wholeSentences where sentence.overlaps(run) {
+                lower = min(lower, sentence.lowerBound)
+                upper = max(upper, sentence.upperBound)
             }
             let result = trimmed(lower..<upper, in: characters)
             return glyphCount(result) >= 2 ? result : nil
@@ -120,10 +133,6 @@ nonisolated enum OCRMarkSelection {
             }
             return slices.isEmpty ? nil : OCRMarkPassage(slices: slices)
         }
-    }
-
-    private static func coverage(of run: Range<Int>, in word: Range<Int>) -> Double {
-        Double(word.clamped(to: run).count) / Double(max(word.count, 1))
     }
 
     private static func tokens(in document: String, unit: NLTokenUnit) -> [Range<Int>] {
