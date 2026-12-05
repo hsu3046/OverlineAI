@@ -24,6 +24,8 @@ struct CameraRecognizedTextLine: Identifiable, Hashable {
     let isExactSelection: Bool
     let selectionOffset: Int
     let sourceLineID: String?
+    /// A reader-mark passage that does not continue the previous one; saved text gets an elision marker before it.
+    let startsElidedPassage: Bool
 
     nonisolated init(
         id: String? = nil,
@@ -36,7 +38,8 @@ struct CameraRecognizedTextLine: Identifiable, Hashable {
         characterBoxes: [CGRect?] = [],
         isExactSelection: Bool = false,
         selectionOffset: Int = 0,
-        sourceLineID: String? = nil
+        sourceLineID: String? = nil,
+        startsElidedPassage: Bool = false
     ) {
         self.id = id ?? Self.stableID(text: text, boundingBox: boundingBox)
         self.text = text
@@ -49,6 +52,7 @@ struct CameraRecognizedTextLine: Identifiable, Hashable {
         self.isExactSelection = isExactSelection
         self.selectionOffset = selectionOffset
         self.sourceLineID = sourceLineID
+        self.startsElidedPassage = startsElidedPassage
     }
 
     private nonisolated static func stableID(text: String, boundingBox: CGRect) -> String {
@@ -97,7 +101,7 @@ struct CameraRecognizedTextLine: Identifiable, Hashable {
         return max((leftHeight + rightHeight) / 2, 1)
     }
 
-    func sentenceFragment(in range: Range<Int>) -> CameraRecognizedTextLine? {
+    func sentenceFragment(in range: Range<Int>, startsElidedPassage: Bool = false) -> CameraRecognizedTextLine? {
         guard let fragment = OCRSentenceSelector.fragment(text: text, characterBoxes: characterBoxes, lineRect: boundingBox, range: range) else { return nil }
         let fullLine = range == 0..<text.count
         return CameraRecognizedTextLine(
@@ -105,7 +109,8 @@ struct CameraRecognizedTextLine: Identifiable, Hashable {
             text: fragment.text, boundingBox: fragment.rect,
             quadrilateral: fullLine ? quadrilateral : nil, confidence: confidence,
             readingIndex: readingIndex, isVertical: isVertical,
-            isExactSelection: true, selectionOffset: range.lowerBound, sourceLineID: id
+            isExactSelection: true, selectionOffset: range.lowerBound, sourceLineID: id,
+            startsElidedPassage: startsElidedPassage
         )
     }
 
@@ -128,7 +133,8 @@ struct CameraRecognizedTextLine: Identifiable, Hashable {
             characterBoxes: characterBoxes.map { $0.map(transform.rect) },
             isExactSelection: isExactSelection,
             selectionOffset: selectionOffset,
-            sourceLineID: sourceLineID
+            sourceLineID: sourceLineID,
+            startsElidedPassage: startsElidedPassage
         )
     }
 }
@@ -1197,6 +1203,9 @@ final class CameraTextScanner {
     var frozenFrameImage: UIImage?
     private(set) var recognitionErrorMessage: String?
     private(set) var isImportedPhoto = false
+    /// Highlighter/underline marks the reader already made on the frozen page, offered before any drawing.
+    private(set) var readerMarkSuggestion: CameraReaderMarkSuggestion?
+    @ObservationIgnored private var readerMarkTask: Task<Void, Never>?
 
     var session: AVCaptureSession {
         core.session
@@ -1391,6 +1400,8 @@ final class CameraTextScanner {
             return
         }
 
+        // A drawn selection replaces the reader-mark suggestion.
+        dismissReaderMarkSuggestion()
         stopSwipeRecognition(clearResults: false)
         lines.removeAll()
         recognitionUpdateCount = 0
@@ -1452,11 +1463,13 @@ final class CameraTextScanner {
     }
 
     func freezeNextFrame() {
+        dismissReaderMarkSuggestion()
         frozenFrameImage = nil
         core.requestFreezeFrame()
     }
 
     func clearFrozenFrame() {
+        dismissReaderMarkSuggestion()
         isImportedPhoto = false
         core.cancelFreezeFrameRequest()
         core.clearSnapshot()
@@ -1466,6 +1479,7 @@ final class CameraTextScanner {
     func prepareImportedPhoto(_ image: UIImage) {
         stop(clearRecognitionResults: true, owner: "highlight.photo_import")
         stopSwipeRecognition()
+        dismissReaderMarkSuggestion()
         core.cancelFreezeFrameRequest()
         isImportedPhoto = true
         // Match the camera's 9:16 coordinate space and fit the photo in the visible stage.
@@ -1483,6 +1497,72 @@ final class CameraTextScanner {
         }
         detectedPage = nil
         recognitionUpdateCount = 0
+    }
+
+    /// Recognizes the frozen page in the background and looks for marks the reader already made.
+    /// Nothing is selected or saved here; the capture screen shows the result as a suggestion.
+    func detectReaderMarks() {
+        dismissReaderMarkSuggestion()
+        // Glyph boxes are image-relative only on the document recognizer (iOS 26+); the legacy path rotates them.
+        guard #available(iOS 26.0, *), let image = frozenFrameImage, let cgImage = image.cgImage else { return }
+        readerMarkTask = Task { [weak self] in
+            let started = Date()
+            guard let result = try? await CameraFrozenFrameRecognizer.recognize(in: cgImage), !Task.isCancelled else { return }
+            // Running heads, page numbers and margin notes are never quoted.
+            let bodyLines = OCRPageMarginMetadataFilter.bodyLines(
+                from: result.lines, referenceLines: result.lines, pageBoundingBox: result.page?.boundingBox
+            ).sorted { $0.readingIndex < $1.readingIndex }
+            let markLines = bodyLines.map {
+                OCRMarkLine(id: $0.id, text: $0.text, isVertical: $0.isVertical, characterBoxes: $0.characterBoxes)
+            }
+            let detections = await Task.detached(priority: .userInitiated) {
+                OCRMarkDetector.detect(in: cgImage, lines: markLines)
+            }.value
+            guard !Task.isCancelled, let self, self.frozenFrameImage === image else { return }
+            let passages = OCRMarkSelection.passages(
+                lines: bodyLines.map { OCRMarkSelectionLine(id: $0.id, text: $0.text) },
+                marks: Dictionary(detections.map { ($0.lineID, $0.marked) }, uniquingKeysWith: { first, _ in first })
+            )
+            // A passage whose highlight and saved text could disagree (missing glyph geometry) is left out whole.
+            let completePassages = passages.filter { passage in
+                passage.slices.allSatisfy { slice in
+                    bodyLines.first { $0.id == slice.lineID }?.sentenceFragment(in: slice.range) != nil
+                }
+            }
+            let fragments = completePassages.enumerated().flatMap { passageIndex, passage in
+                passage.slices.enumerated().compactMap { sliceIndex, slice in
+                    bodyLines.first { $0.id == slice.lineID }?.sentenceFragment(
+                        in: slice.range, startsElidedPassage: passageIndex > 0 && sliceIndex == 0
+                    )
+                }
+            }
+            Logger(subsystem: "vote.aib.bzogak", category: "CameraScanner").info(
+                "reader_marks_detected passages=\(passages.count, privacy: .public) marked_lines=\(detections.count, privacy: .public) highlighter=\(detections.reduce(0) { $0 + $1.highlighterCount }, privacy: .public) underline=\(detections.reduce(0) { $0 + $1.underlineCount }, privacy: .public) ms=\(Int(Date().timeIntervalSince(started) * 1000), privacy: .public)"
+            )
+            self.readerMarkTask = nil
+            guard !fragments.isEmpty else { return }
+            self.readerMarkSuggestion = CameraReaderMarkSuggestion(
+                lines: result.lines, page: result.page, fragments: fragments, passageCount: completePassages.count
+            )
+        }
+    }
+
+    func dismissReaderMarkSuggestion() {
+        readerMarkTask?.cancel()
+        readerMarkTask = nil
+        readerMarkSuggestion = nil
+    }
+
+    /// Makes the suggestion the current selection, with the page recognition it came from.
+    func acceptReaderMarkSuggestion() -> Set<CameraRecognizedTextLine.ID> {
+        guard let suggestion = readerMarkSuggestion else { return [] }
+        dismissReaderMarkSuggestion()
+        stopSwipeRecognition(clearResults: true)
+        lines = suggestion.lines
+        detectedPage = suggestion.page
+        core.storeDetectedPage(suggestion.page)
+        cacheSelectedFragments(suggestion.fragments)
+        return Set(suggestion.fragments.map(\.id))
     }
 
     func cacheSelectedLines(for selectedIDs: Set<CameraRecognizedTextLine.ID>) {
@@ -1516,7 +1596,16 @@ final class CameraTextScanner {
         let selectedLines = selectedLines(for: selectedIDs)
         // A sentence gesture already owns exact source slices. Never expand them again.
         if selectedLines.contains(where: \.isExactSelection) {
-            return OCRLineJoiner.joined(selectedLines.map(\.text))
+            // Separate reader-mark passages keep their gap visible: "A (중략) B".
+            var passages: [[String]] = []
+            for line in selectedLines {
+                if line.startsElidedPassage || passages.isEmpty {
+                    passages.append([line.text])
+                } else {
+                    passages[passages.count - 1].append(line.text)
+                }
+            }
+            return OCRElision.joined(passages.map(OCRLineJoiner.joined))
         }
         let referenceLines = lines + selectedLines
         let bodyPageLines = OCRPageMarginMetadataFilter.bodyLines(
@@ -1667,6 +1756,10 @@ private enum CameraFrozenFrameRecognizer {
         guard let cgImage = image.cgImage else {
             throw CameraScannerError.cameraUnavailable
         }
+        return try await recognize(in: cgImage)
+    }
+
+    static func recognize(in cgImage: CGImage) async throws -> CameraFrozenFrameRecognitionResult {
 
         if #available(iOS 26.0, *) {
             let task = Task.detached(priority: .userInitiated) {
@@ -1992,6 +2085,14 @@ final class CameraPreviewHostView: UIView {
     func layoutManagedPreviewLayer() {
         managedPreviewLayer?.frame = bounds
     }
+}
+
+struct CameraReaderMarkSuggestion {
+    let lines: [CameraRecognizedTextLine]
+    let page: CameraDetectedPage?
+    /// Exact source slices in reading order; a passage after a gap has `startsElidedPassage`.
+    let fragments: [CameraRecognizedTextLine]
+    let passageCount: Int
 }
 
 struct CameraFrozenFrameRecognitionResult {

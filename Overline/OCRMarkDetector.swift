@@ -1,0 +1,497 @@
+import CoreGraphics
+import Foundation
+
+/// One OCR line for mark detection. Boxes are Vision-normalized (origin bottom-left), one per Character.
+nonisolated struct OCRMarkLine: Sendable {
+    let id: String
+    let text: String
+    let isVertical: Bool
+    let characterBoxes: [CGRect?]
+}
+
+nonisolated struct OCRMarkDetection: Sendable, Equatable {
+    let lineID: String
+    /// One flag per Character of the line text.
+    let marked: [Bool]
+    let highlighterCount: Int
+    let underlineCount: Int
+}
+
+/// Finds highlighter fills and pen/pencil underlines a reader already made on a printed page.
+/// Vision reports no such attribute, so this samples the photo around each OCR glyph box:
+/// - highlighter: paper-relative colour behind the glyphs (white balance from the page's paper colour),
+/// - underline: a continuous ink run in the gap after the line (below a horizontal line, right of a vertical column)
+///   that crosses glyph gaps, which separates it from glyph bottoms and descenders.
+nonisolated enum OCRMarkDetector {
+    /// Pages where most glyphs look "marked" are tinted paper, colour boxes or ruled notebooks, not reader marks.
+    static let maximumMarkedShare = 0.6
+
+    static func detect(in image: CGImage, lines: [OCRMarkLine]) -> [OCRMarkDetection] {
+        guard let raster = Raster(image: image) else { return [] }
+        let geometries = bodyBlocks(lines.compactMap { LineGeometry(line: $0, raster: raster) })
+        guard !geometries.isEmpty, let paper = PaperModel(raster: raster, lines: geometries) else { return [] }
+
+        let thicknesses = geometries.map(\.thickness).sorted()
+        let bodyThickness = thicknesses[thicknesses.count / 2]
+        var highlighter: [String: [Bool]] = [:]
+        var underline: [String: [Bool]] = [:]
+        for geometry in geometries {
+            let backgrounds = geometry.boxes.map { box in box.map { geometry.background(near: $0, raster: raster) } }
+            highlighter[geometry.id] = highlighterFlags(for: geometry, backgrounds: backgrounds, raster: raster, paper: paper)
+            underline[geometry.id] = underlineFlags(
+                for: geometry, bodyThickness: bodyThickness, backgrounds: backgrounds,
+                neighbors: geometries, raster: raster, paper: paper
+            )
+        }
+
+        let glyphCount = geometries.reduce(0) { $0 + $1.glyphOffsets.count }
+        func share(_ flags: [String: [Bool]]) -> Double {
+            let marked = geometries.reduce(0) { sum, geometry in
+                sum + geometry.glyphOffsets.filter { flags[geometry.id]?[$0] == true }.count
+            }
+            return Double(marked) / Double(max(glyphCount, 1))
+        }
+        let keepsHighlighter = share(highlighter) <= maximumMarkedShare
+        let keepsUnderline = share(underline) <= maximumMarkedShare
+
+        return geometries.compactMap { geometry in
+            let count = geometry.characters.count
+            let lit = keepsHighlighter ? highlighter[geometry.id] ?? [] : Array(repeating: false, count: count)
+            let lined = keepsUnderline ? underline[geometry.id] ?? [] : Array(repeating: false, count: count)
+            var marked = (0..<count).map { lit[$0] || lined[$0] }
+            fillSmallGaps(&marked, characters: geometry.characters)
+            guard marked.contains(true) else { return nil }
+            return OCRMarkDetection(
+                lineID: geometry.id,
+                marked: marked,
+                highlighterCount: lit.filter { $0 }.count,
+                underlineCount: lined.filter { $0 }.count
+            )
+        }
+    }
+
+    /// Keeps the page's text blocks and drops slivers of the facing page or text cut by the frame edge.
+    /// Lines whose along-extents overlap form one block; a block whose typical line is much shorter
+    /// than the main block's is a cropped neighbour (its glyphs sit beside fingers, pens and page edges).
+    private static func bodyBlocks(_ lines: [LineGeometry]) -> [LineGeometry] {
+        var result: [LineGeometry] = []
+        for isVertical in [false, true] {
+            let group = lines.filter { $0.isVertical == isVertical && $0.alongExtent != nil }
+            guard !group.isEmpty else { continue }
+            var parent = Array(group.indices)
+            func root(_ index: Int) -> Int {
+                var index = index
+                while parent[index] != index { index = parent[index] }
+                return index
+            }
+            for first in group.indices {
+                for second in group.indices where second > first {
+                    let a = group[first].alongExtent!, b = group[second].alongExtent!
+                    let overlap = a.clamped(to: b).count
+                    if Double(overlap) >= Double(min(a.count, b.count)) * 0.5 {
+                        parent[root(second)] = root(first)
+                    }
+                }
+            }
+            let blocks = Dictionary(grouping: group.indices, by: root).values.map { $0.map { group[$0] } }
+            func typicalLength(_ block: [LineGeometry]) -> Double {
+                let lengths = block.map { Double($0.alongExtent!.count) }.sorted()
+                return lengths[lengths.count / 2]
+            }
+            let longest = blocks.map(typicalLength).max() ?? 0
+            for block in blocks where typicalLength(block) >= longest * 0.5 {
+                result += block
+            }
+        }
+        return result
+    }
+
+    // MARK: - Highlighter
+
+    private static func highlighterFlags(
+        for geometry: LineGeometry,
+        backgrounds: [Double?],
+        raster: Raster,
+        paper: PaperModel
+    ) -> [Bool] {
+        var flags = Array(repeating: false, count: geometry.characters.count)
+        for offset in geometry.glyphOffsets {
+            guard let box = geometry.boxes[offset], let background = backgrounds[offset] else { continue }
+            var paperPixels = 0
+            var colouredPixels = 0
+            for along in box.alongRange {
+                for cross in box.crossRange {
+                    guard let pixel = geometry.pixel(along: along, cross: cross, raster: raster) else { continue }
+                    // Glyph ink is excluded: only the paper around the strokes shows a highlighter.
+                    guard pixel.luma >= background * 0.6 else { continue }
+                    paperPixels += 1
+                    if paper.saturation(of: pixel) >= paper.colourThreshold { colouredPixels += 1 }
+                }
+            }
+            guard paperPixels >= 8 else { continue }
+            flags[offset] = Double(colouredPixels) / Double(paperPixels) >= 0.35
+        }
+        return flags
+    }
+
+    // MARK: - Underline / side line
+
+    /// A carried path cell for underline tracking: ink count plus least-squares sums for straightness.
+    private struct PathCell {
+        var count = 0
+        var start = 0
+        var gap = 0
+        var sumA = 0.0, sumC = 0.0, sumAA = 0.0, sumAC = 0.0, sumCC = 0.0
+
+        var isAlive: Bool { count > 0 }
+
+        func extended(along: Int, cross: Int) -> PathCell {
+            var next = self
+            if count == 0 { next.start = along }
+            let a = Double(along), c = Double(cross)
+            next.count += 1
+            next.gap = 0
+            next.sumA += a; next.sumC += c; next.sumAA += a * a; next.sumAC += a * c; next.sumCC += c * c
+            return next
+        }
+
+        /// Slope and RMS distance from the best-fit line, in pixels.
+        var fit: (slope: Double, residual: Double)? {
+            let n = Double(count)
+            let denominator = n * sumAA - sumA * sumA
+            guard count >= 3, denominator > 0 else { return nil }
+            let slope = (n * sumAC - sumA * sumC) / denominator
+            let variance = ((sumCC - sumC * sumC / n) - slope * (sumAC - sumA * sumC / n)) / n
+            return (slope, max(variance, 0).squareRoot())
+        }
+    }
+
+    /// Hand-drawn lines cross glyph bottoms at a slant, so the band starts inside the glyph box. A mark is a long,
+    /// straight, connected ink path: black print never connects across many glyph gaps in a straight line.
+    /// Inside the glyphs only coloured ink counts (black print would contaminate the path); in the gap after the
+    /// line, dark ink (black pen, pencil) counts too.
+    private static func underlineFlags(
+        for geometry: LineGeometry,
+        bodyThickness: Double,
+        backgrounds: [Double?],
+        neighbors: [LineGeometry],
+        raster: Raster,
+        paper: PaperModel
+    ) -> [Bool] {
+        var flags = Array(repeating: false, count: geometry.characters.count)
+        let thickness = geometry.thickness
+        guard thickness >= 4, let extent = geometry.alongExtent else { return flags }
+        let followers = neighbors.filter { other in
+            other.id != geometry.id && other.isVertical == geometry.isVertical &&
+                other.crossCenter > geometry.crossCenter + thickness * 0.5 &&
+                other.alongExtent.map { $0.overlaps(extent) } == true
+        }
+
+        // A pen line may start slightly before the first glyph and end after the last one.
+        let start = max(0, extent.lowerBound - Int(thickness * 0.5))
+        let end = extent.upperBound + Int(thickness * 0.5)
+        guard end > start else { return flags }
+        struct Column { let index: Int; let bandStart: Int; let gapStart: Int; let bandEnd: Int; let background: Double }
+        let columns: [Column?] = (start..<end).map { along in
+            guard let index = geometry.nearestBoxIndex(to: along),
+                  let box = geometry.boxes[index], let background = backgrounds[index] else { return nil }
+            var bandEnd = box.crossUpper + Int((thickness * 0.8).rounded())
+            for follower in followers {
+                if let next = follower.nearestBoxIndex(to: along, maximumDistance: thickness).flatMap({ follower.boxes[$0] }) {
+                    bandEnd = min(bandEnd, next.crossLower)
+                }
+            }
+            return Column(
+                index: index,
+                bandStart: box.crossUpper - Int((thickness * 0.55).rounded()),
+                gapStart: box.crossUpper - Int((thickness * 0.05).rounded()),
+                bandEnd: bandEnd,
+                background: background
+            )
+        }
+        let validColumns = columns.compactMap { $0 }
+        guard let rowLower = validColumns.map(\.bandStart).min(),
+              let rowUpper = validColumns.map(\.bandEnd).max(), rowUpper > rowLower else { return flags }
+
+        // About two and a half body glyphs. Measured against body text so small print (page numbers in an
+        // ornament, footnotes) cannot pass with its own smaller scale.
+        let minimumLength = Int(max(thickness, bodyThickness) * 1.8)
+        let maximumGap = max(2, Int(thickness * 0.08))
+        // A pen stroke is thin across the line; a highlighter fill is tall. Without this a highlighter that
+        // bleeds into the line gap reads as an underline of the line above, and the extra "underlined" share
+        // can trip the ruled-paper guard and discard every real underline on the page.
+        let strokeReach = max(3, Int((thickness * 0.3).rounded()))
+        var cells = Array(repeating: PathCell(), count: rowUpper - rowLower)
+        var covered = Array(repeating: false, count: end - start)
+
+        for (offset, column) in columns.enumerated() {
+            let along = start + offset
+            var next = Array(repeating: PathCell(), count: cells.count)
+            for row in cells.indices {
+                let cross = rowLower + row
+                var isInk = false
+                if let column, cross >= column.bandStart, cross < column.bandEnd,
+                   let pixel = geometry.pixel(along: along, cross: cross, raster: raster) {
+                    func isColoured(_ pixel: Pixel?) -> Bool {
+                        guard let pixel else { return false }
+                        return pixel.luma < column.background * 0.97 && paper.chroma(of: pixel) >= paper.inkChromaThreshold
+                    }
+                    let isColouredInk = isColoured(pixel) &&
+                        !isColoured(geometry.pixel(along: along, cross: cross - strokeReach, raster: raster)) &&
+                        !isColoured(geometry.pixel(along: along, cross: cross + strokeReach, raster: raster))
+                    let isGapInk = cross >= column.gapStart && pixel.luma < column.background * 0.8
+                    isInk = isColouredInk || isGapInk
+                }
+                if isInk {
+                    var best = PathCell()
+                    for neighbour in max(0, row - 1)...min(cells.count - 1, row + 1) where cells[neighbour].count > best.count {
+                        best = cells[neighbour]
+                    }
+                    next[row] = best.extended(along: along, cross: cross)
+                    let path = next[row]
+                    if path.count >= minimumLength, along - path.start >= minimumLength,
+                       let fit = path.fit, abs(fit.slope) <= 0.3,
+                       // A hand line wavers more the longer it gets; glyph chains are short and jagged.
+                       fit.residual <= thickness * 0.15 + Double(along - path.start) * 0.01 {
+                        for index in (path.start - start)...offset { covered[index] = true }
+                    }
+                } else if cells[row].isAlive, cells[row].gap < maximumGap {
+                    next[row] = cells[row]
+                    next[row].gap += 1
+                }
+            }
+            cells = next
+        }
+
+        for offset in geometry.glyphOffsets {
+            guard let box = geometry.boxes[offset] else { continue }
+            let range = max(box.alongLower - start, 0)..<min(box.alongUpper - start, covered.count)
+            guard !range.isEmpty else { continue }
+            flags[offset] = Double(range.filter { covered[$0] }.count) / Double(box.alongUpper - box.alongLower) >= 0.5
+        }
+        return flags
+    }
+
+    /// Spaces and a single skipped glyph inside one marked phrase belong to the phrase.
+    static func fillSmallGaps(_ marked: inout [Bool], characters: [Character]) {
+        guard let first = marked.firstIndex(of: true), let last = marked.lastIndex(of: true) else { return }
+        var index = first
+        while index < last {
+            guard !marked[index] else { index += 1; continue }
+            var gapEnd = index
+            while gapEnd < last, !marked[gapEnd] { gapEnd += 1 }
+            let glyphs = characters[index..<gapEnd].filter { !$0.isWhitespace }.count
+            if glyphs <= 1 {
+                for fill in index..<gapEnd { marked[fill] = true }
+            }
+            index = gapEnd
+        }
+    }
+}
+
+// MARK: - Raster
+
+nonisolated private struct Pixel {
+    let red: Double
+    let green: Double
+    let blue: Double
+
+    var luma: Double { 0.299 * red + 0.587 * green + 0.114 * blue }
+}
+
+nonisolated private struct Raster {
+    static let maximumLongSide = 2200
+
+    let width: Int
+    let height: Int
+    private let bytes: [UInt8]
+
+    init?(image: CGImage) {
+        let scale = min(1, Double(Self.maximumLongSide) / Double(max(image.width, image.height, 1)))
+        let width = max(1, Int(Double(image.width) * scale))
+        let height = max(1, Int(Double(image.height) * scale))
+        var buffer = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = buffer.withUnsafeMutableBytes { pointer -> Bool in
+            guard let context = CGContext(
+                data: pointer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .medium
+            // CGContext's origin is bottom-left; drawing the image upright stores row 0 as the top row.
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        self.width = width
+        self.height = height
+        bytes = buffer
+    }
+
+    func pixel(x: Int, y: Int) -> Pixel? {
+        guard x >= 0, y >= 0, x < width, y < height else { return nil }
+        let index = (y * width + x) * 4
+        return Pixel(red: Double(bytes[index]), green: Double(bytes[index + 1]), blue: Double(bytes[index + 2]))
+    }
+}
+
+// MARK: - Paper colour
+
+/// The paper's own colour (warm lamp, cream paper) is the white point; marks are colour relative to it.
+nonisolated private struct PaperModel {
+    let red: Double
+    let green: Double
+    let blue: Double
+    let colourThreshold: Double
+    let inkChromaThreshold: Double
+
+    init?(raster: Raster, lines: [LineGeometry]) {
+        var samples: [Pixel] = []
+        for line in lines {
+            let margin = Int(line.thickness * 0.6)
+            for box in line.boxes.compactMap({ $0 }) {
+                for along in stride(from: box.alongLower, to: box.alongUpper, by: 3) {
+                    for cross in stride(from: box.crossLower - margin, to: box.crossUpper + margin, by: 3) {
+                        if let pixel = line.pixel(along: along, cross: cross, raster: raster) { samples.append(pixel) }
+                    }
+                }
+            }
+        }
+        guard samples.count >= 50 else { return nil }
+        let lumas = samples.map(\.luma).sorted()
+        let brightCut = lumas[Int(Double(lumas.count - 1) * 0.5)]
+        let bright = samples.filter { $0.luma >= brightCut }
+
+        // The most common chromaticity among bright pixels is the paper, even when part of the page is highlighted.
+        var bins: [Int: [Pixel]] = [:]
+        for pixel in bright {
+            let sum = max(pixel.red + pixel.green + pixel.blue, 1)
+            let key = Int(pixel.red / sum * 48) * 64 + Int(pixel.green / sum * 48)
+            bins[key, default: []].append(pixel)
+        }
+        guard let mode = bins.values.max(by: { $0.count < $1.count }), !mode.isEmpty else { return nil }
+        let red = max(mode.map(\.red).reduce(0, +) / Double(mode.count), 1)
+        let green = max(mode.map(\.green).reduce(0, +) / Double(mode.count), 1)
+        let blue = max(mode.map(\.blue).reduce(0, +) / Double(mode.count), 1)
+        self.red = red
+        self.green = green
+        self.blue = blue
+
+        let paperSaturations = mode.map { Self.saturation(of: $0, red: red, green: green, blue: blue) }.sorted()
+        let noise = paperSaturations[Int(Double(paperSaturations.count - 1) * 0.95)]
+        colourThreshold = max(0.11, noise + 0.05)
+        // Absolute chroma separates coloured pens from black print, whose dark pixels carry noisy relative saturation.
+        let chromas = samples.map { Self.chroma(of: $0, red: red, green: green, blue: blue) }.sorted()
+        inkChromaThreshold = max(0.15, chromas[Int(Double(chromas.count - 1) * 0.9)] + 0.08)
+    }
+
+    func chroma(of pixel: Pixel) -> Double {
+        Self.chroma(of: pixel, red: red, green: green, blue: blue)
+    }
+
+    private static func chroma(of pixel: Pixel, red: Double, green: Double, blue: Double) -> Double {
+        let r = pixel.red / red, g = pixel.green / green, b = pixel.blue / blue
+        return max(r, g, b) - min(r, g, b)
+    }
+
+    func saturation(of pixel: Pixel) -> Double {
+        Self.saturation(of: pixel, red: red, green: green, blue: blue)
+    }
+
+    private static func saturation(of pixel: Pixel, red: Double, green: Double, blue: Double) -> Double {
+        let r = pixel.red / red
+        let g = pixel.green / green
+        let b = pixel.blue / blue
+        let mean = (r + g + b) / 3
+        guard mean > 0.08 else { return 0 }
+        return (max(r, g, b) - min(r, g, b)) / mean
+    }
+}
+
+// MARK: - Line geometry
+
+/// A glyph box in line-relative axes. "Along" follows reading direction; "cross" grows toward the mark side
+/// (down for horizontal text, right for vertical columns).
+nonisolated private struct AxisBox {
+    let alongLower: Int
+    let alongUpper: Int
+    let crossLower: Int
+    let crossUpper: Int
+
+    var alongRange: Range<Int> { alongLower..<max(alongUpper, alongLower) }
+    var crossRange: Range<Int> { crossLower..<max(crossUpper, crossLower) }
+}
+
+nonisolated private struct LineGeometry {
+    let id: String
+    let isVertical: Bool
+    let characters: [Character]
+    let boxes: [AxisBox?]
+    let glyphOffsets: [Int]
+    let thickness: Double
+    let crossCenter: Double
+    let alongExtent: Range<Int>?
+
+    init?(line: OCRMarkLine, raster: Raster) {
+        let characters = Array(line.text)
+        // Without real glyph geometry the marked characters cannot be located; never estimate by width.
+        guard characters.count == line.characterBoxes.count else { return nil }
+        let width = Double(raster.width)
+        let height = Double(raster.height)
+        let boxes: [AxisBox?] = line.characterBoxes.map { box in
+            guard let box, box.width > 0, box.height > 0 else { return nil }
+            let minX = Int((box.minX * width).rounded(.down))
+            let maxX = Int((box.maxX * width).rounded(.up))
+            let minY = Int(((1 - box.maxY) * height).rounded(.down))
+            let maxY = Int(((1 - box.minY) * height).rounded(.up))
+            return line.isVertical
+                ? AxisBox(alongLower: minY, alongUpper: maxY, crossLower: minX, crossUpper: maxX)
+                : AxisBox(alongLower: minX, alongUpper: maxX, crossLower: minY, crossUpper: maxY)
+        }
+        let glyphOffsets = characters.indices.filter { !characters[$0].isWhitespace && boxes[$0] != nil }
+        let thicknesses = glyphOffsets.compactMap { boxes[$0] }.map { Double($0.crossUpper - $0.crossLower) }.sorted()
+        guard !thicknesses.isEmpty else { return nil }
+        let realBoxes = boxes.compactMap { $0 }
+        id = line.id
+        isVertical = line.isVertical
+        self.characters = characters
+        self.boxes = boxes
+        self.glyphOffsets = glyphOffsets
+        thickness = thicknesses[thicknesses.count / 2]
+        crossCenter = realBoxes.map { Double($0.crossLower + $0.crossUpper) / 2 }.reduce(0, +) / Double(realBoxes.count)
+        if let lower = realBoxes.map(\.alongLower).min(), let upper = realBoxes.map(\.alongUpper).max(), lower < upper {
+            alongExtent = lower..<upper
+        } else {
+            alongExtent = nil
+        }
+    }
+
+    func pixel(along: Int, cross: Int, raster: Raster) -> Pixel? {
+        isVertical ? raster.pixel(x: cross, y: along) : raster.pixel(x: along, y: cross)
+    }
+
+    func nearestBoxIndex(to along: Int, maximumDistance: Double = .infinity) -> Int? {
+        var best: (index: Int, distance: Int)?
+        for (index, box) in boxes.enumerated() {
+            guard let box, !characters[index].isWhitespace else { continue }
+            let distance = along < box.alongLower ? box.alongLower - along : (along >= box.alongUpper ? along - box.alongUpper + 1 : 0)
+            if best == nil || distance < best!.distance { best = (index, distance) }
+        }
+        guard let best, Double(best.distance) <= maximumDistance else { return nil }
+        return best.index
+    }
+
+    /// Local paper brightness around a glyph, so page curl shadows do not read as ink.
+    func background(near box: AxisBox, raster: Raster) -> Double {
+        let span = box.alongUpper - box.alongLower
+        var lumas: [Double] = []
+        for along in stride(from: box.alongLower - span, to: box.alongUpper + span, by: 2) {
+            for cross in stride(from: box.crossLower, to: box.crossUpper + Int(thickness * 0.5), by: 2) {
+                if let pixel = pixel(along: along, cross: cross, raster: raster) { lumas.append(pixel.luma) }
+            }
+        }
+        guard !lumas.isEmpty else { return 255 }
+        lumas.sort()
+        return max(lumas[Int(Double(lumas.count - 1) * 0.9)], 1)
+    }
+}

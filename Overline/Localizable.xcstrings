@@ -8936,6 +8936,70 @@
           }
         }
       }
+    },
+    "표시한 글 저장": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マークを保存"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save marks"
+          }
+        }
+      }
+    },
+    "이미 표시한 %lld곳을 찾았어요 · 직접 그으면 바뀌어요": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーク済みの%lld箇所が見つかりました · 線を引くと置き換わります"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Found marked text in %lld place(s) · Draw to replace"
+          }
+        }
+      }
+    },
+    "이미 표시한 부분 찾기": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーク済みの箇所を探す"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find existing marks"
+          }
+        }
+      }
+    },
+    "촬영하거나 사진을 불러오면 형광펜이나 밑줄로 표시한 부분을 찾아 미리 보여 줍니다. '표시한 글 저장'을 눌러야 저장됩니다.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撮影するか写真を読み込むと、蛍光ペンや下線で示した箇所を見つけて先に表示します。「マークを保存」を押すまで保存されません。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When you capture a page or import a photo, highlighted or underlined passages are found and shown first. They are saved only when you tap Save marks."
+          }
+        }
+      }
     }
   },
   "version": "1.3"
