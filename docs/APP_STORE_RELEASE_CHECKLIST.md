@@ -1,6 +1,10 @@
 # BZOGAK App Store 출시 점검표
 
-## 최신: 1.1.0 / Build 7
+## 최신: 1.2.0 / Build 8
+
+2026-12-06 15:57 KST 심사 제출, `WAITING_FOR_REVIEW`, 승인 후 자동 공개. 이미 표시한 형광펜·밑줄 자동 제안, 같은 책 쪽 번호 정렬, 줄 긋기 문장 범위 수정. [제출 기록과 스토어 문구](AppStore/RELEASE_1.2.0.md).
+
+## 이전: 1.1.0 / Build 7
 
 2026-12-04 21:09 KST 심사 제출, `WAITING_FOR_REVIEW`, 승인 후 자동 공개. 일본어·영어 스토어 페이지 추가. [제출 기록과 스토어 문구](AppStore/RELEASE_1.1.0.md). 아래는 이전 기록이다.
 
