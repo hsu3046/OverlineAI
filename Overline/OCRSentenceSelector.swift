@@ -108,25 +108,34 @@ nonisolated enum OCRSentenceSelector {
         func cross(_ line: OCRSentenceSelectionLine) -> CGFloat { line.isVertical ? line.rect.midX : line.rect.midY }
         func length(_ line: OCRSentenceSelectionLine) -> CGFloat { line.isVertical ? line.rect.height : line.rect.width }
         func median(_ values: [CGFloat]) -> CGFloat? { values.isEmpty ? nil : values.sorted()[values.count / 2] }
+        func thickness(_ line: OCRSentenceSelectionLine) -> CGFloat { line.isVertical ? line.rect.width : line.rect.height }
         let anchorRange = along(anchor)
-        // Same column: most of the shorter line lies along the anchor's extent. This also
-        // keeps the facing page and side notes out.
-        let column = lines.filter { line in
-            guard line.isVertical == anchor.isVertical else { return false }
-            if line.id == anchor.id { return true }
+        let sameOrientation = lines.filter { $0.isVertical == anchor.isVertical && $0.id != anchor.id }
+        // Same column: most of the shorter line lies along the anchor's extent. This keeps the
+        // facing page and side notes out.
+        let overlapping = sameOrientation.filter { line in
             let range = along(line)
             let shared = min(range.upperBound, anchorRange.upperBound) - max(range.lowerBound, anchorRange.lowerBound)
             return shared > 0 && shared >= min(length(line), length(anchor)) * 0.5
-        }.sorted { cross($0) < cross($1) }
+        }
+        // An indented first line and a short last line share no extent, but they start at the
+        // same margin give or take the indent. Such lines may extend the block; they do not
+        // set its line pitch, since a far one (a label in the same margin) would inflate it.
+        let overlappingIDs = Set(overlapping.map(\.id))
+        let indented = sameOrientation.filter { line in
+            !overlappingIDs.contains(line.id)
+                && abs(along(line).lowerBound - anchorRange.lowerBound) <= min(thickness(line), thickness(anchor)) * 2
+        }
+        let column = ([anchor] + overlapping + indented).sorted { cross($0) < cross($1) }
         guard let index = column.firstIndex(where: { $0.id == anchor.id }) else { return [anchor] }
-        // Typical pitch comes from full-width lines only: short labels and paragraph ends
-        // do not sit on the body's rhythm.
-        let longest = column.map(length).max() ?? 0
-        let long = column.filter { length($0) >= longest * 0.6 }
+        // Typical pitch comes from full-width overlapping lines only: short labels and
+        // paragraph ends do not sit on the body's rhythm.
+        let measured = ([anchor] + overlapping).sorted { cross($0) < cross($1) }
+        let longest = measured.map(length).max() ?? 0
+        let long = measured.filter { length($0) >= longest * 0.6 }
         let pitches = zip(long, long.dropFirst()).map { cross($1) - cross($0) }
-        let thickness = median(column.map { $0.isVertical ? $0.rect.width : $0.rect.height }) ?? 0
         // Without two body lines to measure, stay lenient rather than split a sentence.
-        let typical = median(pitches) ?? thickness * 2
+        let typical = median(pitches) ?? (median(measured.map(thickness)) ?? 0) * 2
         let limit = typical * 1.5
         var lower = index
         var upper = index

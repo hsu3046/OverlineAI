@@ -3864,8 +3864,7 @@ private func filteredPageNumber(_ value: String) -> String {
 }
 
 private func pageNumberInput(from pageReference: String) -> String? {
-    let pageNumber = filteredPageNumber(pageReference)
-    return pageNumber.isEmpty ? nil : pageNumber
+    Highlight.firstPageNumber(in: pageReference).map(String.init)
 }
 
 private struct MemoPaperLines: View {

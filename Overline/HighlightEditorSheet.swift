@@ -310,7 +310,7 @@ struct HighlightEditorSheet: View {
     private var pageNumberBinding: Binding<String> {
         Binding(
             get: {
-                editorPageNumber(from: pageReference)
+                Highlight.firstPageNumber(in: pageReference).map(String.init) ?? ""
             },
             set: { newValue in
                 let pageNumber = editorPageNumber(from: newValue)

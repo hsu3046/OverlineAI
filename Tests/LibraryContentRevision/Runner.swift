@@ -87,14 +87,16 @@ struct LibraryContentRevisionTests {
                 quote("no-page-new", "", minute: 6),
                 quote("p12-new", "p.12", minute: 5),
                 quote("p120", "p.120", minute: 4),
+                quote("p42-43", "p.42-43", minute: 3.5),
                 quote("no-page-old", "  ", minute: 3),
                 quote("p12-old", "p.12", minute: 2),
                 quote("p9", "p.9", minute: 1)
             ]
             let ordered = stored.sortedForBookList().map(\.text)
-            try require(ordered == ["no-page-new", "no-page-old", "p120", "p12-new", "p12-old", "p9"],
+            try require(ordered == ["no-page-new", "no-page-old", "p120", "p42-43", "p12-new", "p12-old", "p9"],
                         "Book list order: \(ordered)")
-            try require(quote("x", "p.120", minute: 0).pageNumber == 120 && quote("x", "", minute: 0).pageNumber == nil,
+            try require(quote("x", "p.120", minute: 0).pageNumber == 120 && quote("x", "", minute: 0).pageNumber == nil
+                        && quote("x", "p.42-43", minute: 0).pageNumber == 42,
                         "Page number parsing")
             print("PASS: book-page-order")
             return

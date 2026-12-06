@@ -191,9 +191,14 @@ nonisolated struct Highlight: Identifiable, Hashable, Codable, Sendable {
 
 extension Highlight {
     /// The page number the reader saved ("p.42" → 42), or nil when none was given.
-    nonisolated var pageNumber: Int? {
-        let digits = pageReference.filter(\.isASCII).filter(\.isNumber)
-        return digits.isEmpty ? nil : Int(digits.prefix(6))
+    nonisolated var pageNumber: Int? { Self.firstPageNumber(in: pageReference) }
+
+    /// First page of a page reference: "p.42" → 42, a range "p.42-43" → 42. Removing every
+    /// non-digit instead would read the range as page 4243.
+    nonisolated static func firstPageNumber(in reference: String) -> Int? {
+        let isDigit: (Character) -> Bool = { $0.isASCII && $0.isNumber }
+        let digits = reference.drop { !isDigit($0) }.prefix(while: isDigit)
+        return digits.isEmpty ? nil : Int(digits.prefix(4))
     }
 }
 
