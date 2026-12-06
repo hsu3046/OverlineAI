@@ -33,11 +33,16 @@ nonisolated enum OCRMarkDetector {
 
         let thicknesses = geometries.map(\.thickness).sorted()
         let bodyThickness = thicknesses[thicknesses.count / 2]
+        let illumination = IlluminationMap(raster: raster, lines: geometries, paper: paper, cellSize: Int(bodyThickness))
+        let illuminationRadius = Int(bodyThickness * 4)
         var highlighter: [String: [Bool]] = [:]
         var underline: [String: [Bool]] = [:]
         for geometry in geometries {
             let backgrounds = geometry.boxes.map { box in box.map { geometry.background(near: $0, raster: raster) } }
-            highlighter[geometry.id] = highlighterFlags(for: geometry, backgrounds: backgrounds, raster: raster, paper: paper)
+            highlighter[geometry.id] = highlighterFlags(
+                for: geometry, backgrounds: backgrounds, raster: raster, paper: paper,
+                tint: { illumination.tint(x: $0, y: $1, radius: illuminationRadius) }
+            )
             underline[geometry.id] = underlineFlags(
                 for: geometry, bodyThickness: bodyThickness, backgrounds: backgrounds,
                 neighbors: geometries, raster: raster, paper: paper
@@ -112,11 +117,14 @@ nonisolated enum OCRMarkDetector {
         for geometry: LineGeometry,
         backgrounds: [Double?],
         raster: Raster,
-        paper: PaperModel
+        paper: PaperModel,
+        tint: (Int, Int) -> IlluminationMap.Tint
     ) -> [Bool] {
         var flags = Array(repeating: false, count: geometry.characters.count)
         for offset in geometry.glyphOffsets {
             guard let box = geometry.boxes[offset], let background = backgrounds[offset] else { continue }
+            let centre = geometry.point(along: (box.alongLower + box.alongUpper) / 2, cross: (box.crossLower + box.crossUpper) / 2)
+            let light = tint(centre.x, centre.y)
             var paperPixels = 0
             var colouredPixels = 0
             for along in box.alongRange {
@@ -125,7 +133,7 @@ nonisolated enum OCRMarkDetector {
                     // Glyph ink is excluded: only the paper around the strokes shows a highlighter.
                     guard pixel.luma >= background * 0.6 else { continue }
                     paperPixels += 1
-                    if paper.saturation(of: pixel) >= paper.colourThreshold { colouredPixels += 1 }
+                    if paper.saturation(of: pixel, under: light) >= paper.colourThreshold { colouredPixels += 1 }
                 }
             }
             guard paperPixels >= 8 else { continue }
@@ -141,6 +149,7 @@ nonisolated enum OCRMarkDetector {
         var count = 0
         var start = 0
         var gap = 0
+        var occluded = 0
         var sumA = 0.0, sumC = 0.0, sumAA = 0.0, sumAC = 0.0, sumCC = 0.0
 
         var isAlive: Bool { count > 0 }
@@ -151,6 +160,7 @@ nonisolated enum OCRMarkDetector {
             let a = Double(along), c = Double(cross)
             next.count += 1
             next.gap = 0
+            next.occluded = 0
             next.sumA += a; next.sumC += c; next.sumAA += a * a; next.sumAC += a * c; next.sumCC += c * c
             return next
         }
@@ -221,6 +231,10 @@ nonisolated enum OCRMarkDetector {
         // bleeds into the line gap reads as an underline of the line above, and the extra "underlined" share
         // can trip the ruled-paper guard and discard every real underline on the page.
         let strokeReach = max(3, Int((thickness * 0.3).rounded()))
+        // A hand line drifts up into the glyph bottoms, where every black print stroke hides a few columns of it.
+        // Without bridging those, the line breaks into pieces shorter than `minimumLength` and its end is lost
+        // (2026-12-06 device photo: "…시작했다," dropped). Occlusion only bridges; it never adds ink to the path.
+        let maximumOcclusion = max(3, Int((thickness * 0.25).rounded()))
         var cells = Array(repeating: PathCell(), count: rowUpper - rowLower)
         var covered = Array(repeating: false, count: end - start)
 
@@ -230,8 +244,11 @@ nonisolated enum OCRMarkDetector {
             for row in cells.indices {
                 let cross = rowLower + row
                 var isInk = false
+                var isPrintOcclusion = false
                 if let column, cross >= column.bandStart, cross < column.bandEnd,
                    let pixel = geometry.pixel(along: along, cross: cross, raster: raster) {
+                    isPrintOcclusion = cross < column.gapStart && pixel.luma < column.background * 0.8 &&
+                        paper.chroma(of: pixel) < paper.inkChromaThreshold
                     func isColoured(_ pixel: Pixel?) -> Bool {
                         guard let pixel else { return false }
                         return pixel.luma < column.background * 0.97 && paper.chroma(of: pixel) >= paper.inkChromaThreshold
@@ -255,6 +272,9 @@ nonisolated enum OCRMarkDetector {
                        fit.residual <= thickness * 0.15 + Double(along - path.start) * 0.01 {
                         for index in (path.start - start)...offset { covered[index] = true }
                     }
+                } else if isPrintOcclusion, cells[row].isAlive, cells[row].occluded < maximumOcclusion {
+                    next[row] = cells[row]
+                    next[row].occluded += 1
                 } else if cells[row].isAlive, cells[row].gap < maximumGap {
                     next[row] = cells[row]
                     next[row].gap += 1
@@ -398,6 +418,11 @@ nonisolated private struct PaperModel {
         Self.saturation(of: pixel, red: red, green: green, blue: blue)
     }
 
+    /// Saturation against the paper as lit at this spot (see `IlluminationMap`).
+    func saturation(of pixel: Pixel, under tint: IlluminationMap.Tint) -> Double {
+        Self.saturation(of: pixel, red: red * tint.red, green: green * tint.green, blue: blue * tint.blue)
+    }
+
     private static func saturation(of pixel: Pixel, red: Double, green: Double, blue: Double) -> Double {
         let r = pixel.red / red
         let g = pixel.green / green
@@ -405,6 +430,100 @@ nonisolated private struct PaperModel {
         let mean = (r + g + b) / 3
         guard mean > 0.08 else { return 0 }
         return (max(r, g, b) - min(r, g, b)) / mean
+    }
+}
+
+/// The paper's colour drifts across one photo: the phone's own shadow is dimmer and warmer than the lit part of
+/// the page, and dividing by a dim mean turns that small cast into "colour". Highlighter colour is therefore judged
+/// against the paper near each glyph (2026-12-06 device photo: plain lines in the phone's shadow read as highlighted).
+///
+/// The correction only applies where the paper is actually darker. A highlighter fill can dominate a neighbourhood
+/// as easily as a shadow can, but a pale fill barely dims the paper; correcting lit paper erased pale highlights
+/// across neighbouring lines (PR #30 Codex review).
+nonisolated private struct IlluminationMap {
+    struct Tint {
+        var red = 1.0, green = 1.0, blue = 1.0
+    }
+
+    /// The largest colour shift accepted as lighting. A highlighter is far more saturated, so even a neighbourhood
+    /// dominated by highlighted lines can cancel only this much of it.
+    static let maximumShift = 0.12
+    /// Paper at least this bright (relative to the page's paper) is lit: no colour correction.
+    static let litBrightness = 0.9
+    /// Paper this dim or dimmer is in shadow: full correction. Linear in between.
+    static let shadowBrightness = 0.65
+
+    private struct Cell {
+        let tint: Tint
+        let brightness: Double
+    }
+
+    private let cellSize: Int
+    private let columns: Int
+    private let rows: Int
+    private let cells: [Cell?]
+
+    init(raster: Raster, lines: [LineGeometry], paper: PaperModel, cellSize: Int) {
+        let cellSize = max(cellSize, 4)
+        let columns = raster.width / cellSize + 1
+        let rows = raster.height / cellSize + 1
+        var buckets = Array(repeating: [Pixel](), count: columns * rows)
+        // The same paper-and-print neighbourhood the page-wide white point is sampled from.
+        for line in lines {
+            let margin = Int(line.thickness * 0.6)
+            for box in line.boxes.compactMap({ $0 }) {
+                for along in stride(from: box.alongLower, to: box.alongUpper, by: 3) {
+                    for cross in stride(from: box.crossLower - margin, to: box.crossUpper + margin, by: 3) {
+                        guard let pixel = line.pixel(along: along, cross: cross, raster: raster) else { continue }
+                        let (x, y) = line.point(along: along, cross: cross)
+                        buckets[(y / cellSize) * columns + x / cellSize].append(pixel)
+                    }
+                }
+            }
+        }
+        let paperLuma = Pixel(red: paper.red, green: paper.green, blue: paper.blue).luma
+        cells = buckets.map { pixels in
+            guard pixels.count >= 6 else { return nil }
+            // Bright pixels are paper (or a highlighter fill); dark ones are print.
+            let cut = pixels.map(\.luma).sorted()[Int(Double(pixels.count - 1) * 0.6)]
+            let bright = pixels.filter { $0.luma >= cut }
+            let red = bright.map { $0.red / paper.red }.reduce(0, +)
+            let green = bright.map { $0.green / paper.green }.reduce(0, +)
+            let blue = bright.map { $0.blue / paper.blue }.reduce(0, +)
+            let mean = (red + green + blue) / 3
+            guard mean > 0 else { return nil }
+            return Cell(
+                tint: Tint(red: red / mean, green: green / mean, blue: blue / mean),
+                brightness: bright.map(\.luma).reduce(0, +) / Double(bright.count) / paperLuma
+            )
+        }
+        self.cellSize = cellSize
+        self.columns = columns
+        self.rows = rows
+    }
+
+    /// The median lighting colour within `radius` pixels: none on lit paper, and in shadow at most `maximumShift`
+    /// from the page-wide white point.
+    func tint(x: Int, y: Int, radius: Int) -> Tint {
+        let reach = max(1, radius / cellSize)
+        let column = x / cellSize, row = y / cellSize
+        var nearby: [Cell] = []
+        for r in max(0, row - reach)...min(rows - 1, row + reach) {
+            for c in max(0, column - reach)...min(columns - 1, column + reach) {
+                if let cell = cells[r * columns + c] { nearby.append(cell) }
+            }
+        }
+        guard !nearby.isEmpty else { return Tint() }
+        func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
+        let darkness = (Self.litBrightness - median(nearby.map(\.brightness))) / (Self.litBrightness - Self.shadowBrightness)
+        let strength = min(max(darkness, 0), 1)
+        guard strength > 0 else { return Tint() }
+        let tint = Tint(
+            red: median(nearby.map(\.tint.red)), green: median(nearby.map(\.tint.green)), blue: median(nearby.map(\.tint.blue))
+        )
+        let spread = max(tint.red, tint.green, tint.blue) - min(tint.red, tint.green, tint.blue)
+        let scale = strength * min(1, Self.maximumShift / max(spread, .ulpOfOne))
+        return Tint(red: 1 + (tint.red - 1) * scale, green: 1 + (tint.green - 1) * scale, blue: 1 + (tint.blue - 1) * scale)
     }
 }
 
@@ -467,7 +586,12 @@ nonisolated private struct LineGeometry {
     }
 
     func pixel(along: Int, cross: Int, raster: Raster) -> Pixel? {
-        isVertical ? raster.pixel(x: cross, y: along) : raster.pixel(x: along, y: cross)
+        let (x, y) = point(along: along, cross: cross)
+        return raster.pixel(x: x, y: y)
+    }
+
+    func point(along: Int, cross: Int) -> (x: Int, y: Int) {
+        isVertical ? (cross, along) : (along, cross)
     }
 
     func nearestBoxIndex(to along: Int, maximumDistance: Double = .infinity) -> Int? {

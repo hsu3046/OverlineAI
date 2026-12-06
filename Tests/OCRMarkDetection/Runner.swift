@@ -96,14 +96,14 @@ struct Runner {
     }
 
     static func render(_ texts: [String], paper: NSColor = .white, ink: NSColor = .black,
-                       size: CGSize = CGSize(width: 1400, height: 520), fontSize: CGFloat = 40,
+                       size: CGSize = CGSize(width: 1400, height: 520), fontSize: CGFloat = 40, lineSpacing: CGFloat = 1.9,
                        extra: ((CGContext) -> Void)? = nil) -> CGImage {
         let image = NSImage(size: size)
         image.lockFocus()
         paper.setFill()
         NSRect(origin: .zero, size: size).fill()
         for (index, text) in texts.enumerated() {
-            (text as NSString).draw(at: NSPoint(x: 60, y: size.height - 110 - CGFloat(index) * fontSize * 1.9), withAttributes: [
+            (text as NSString).draw(at: NSPoint(x: 60, y: size.height - 110 - CGFloat(index) * fontSize * lineSpacing), withAttributes: [
                 .font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: ink
             ])
         }
@@ -288,6 +288,84 @@ struct Runner {
         try require(mixedQuote.text == "창가에 앉아마음에 남는 문장을 천천히 옮겨 적었다. (중략) 마지막 문장을 한 번 더 읽었다.",
                     "highlighter spill + pen: \(mixedQuote.text)")
         print("PASS highlighter spilling into the line gap is not an underline; the pen line survives: \(mixedQuote.text)")
+
+        // A hand line that starts in the gap and drifts up into the glyph bottoms, where each black stroke hides it
+        // (multiply: blue under black print stays black). 2026-12-06 device photo: the line broke at every stroke
+        // and its end ("…시작했다,") was lost.
+        let drifting = marked(plain) { context, boxes in
+            let line = union(boxes("마음에 남는", "마음에 남는 문장을 천천히 옮겨 적었다."))
+            context.setBlendMode(.multiply)
+            context.setStrokeColor(CGColor(red: 0.15, green: 0.45, blue: 0.75, alpha: 1))
+            context.setLineWidth(3)
+            context.setLineCap(.round)
+            context.move(to: CGPoint(x: line.minX - 4, y: line.minY - line.height * 0.12))
+            context.addLine(to: CGPoint(x: line.maxX + 4, y: line.minY + line.height * 0.3))
+            context.strokePath()
+        }
+        let driftQuote = try await quote(drifting)
+        try require(driftQuote.text == "창가에 앉아마음에 남는 문장을 천천히 옮겨 적었다.", "pen line hidden under print strokes: \(driftQuote.text)")
+        print("PASS pen line drifting into the glyphs is bridged under black strokes: \(driftQuote.text)")
+
+        // The phone's shadow over the right of the page: dimmer and warmer paper is not a highlighter, while a real
+        // highlighter inside the shadow still is. 2026-12-06 device photo: plain lines in the shadow read as highlighted.
+        // Measured on that photo: the line ends sat at half the lit paper's brightness, slightly yellow (0.52, 0.52, 0.48).
+        func shadowed(_ context: CGContext, _ boxes: (String, String) -> [CGRect]) {
+            let text = union(boxes("오늘은 도서관에서", "오늘은 도서관에서 오래된 책을 읽었다. 창가에 앉아"))
+            let gradient = CGGradient(colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, colorComponents: [
+                1, 1, 1, 1,
+                0.52, 0.51, 0.46, 1
+            ], locations: [0, 1], count: 2)!
+            context.setBlendMode(.multiply)
+            context.drawLinearGradient(gradient, start: CGPoint(x: text.minX + text.width * 0.3, y: 0),
+                                       end: CGPoint(x: text.maxX, y: 0), options: [.drawsAfterEndLocation])
+        }
+        let shadow = marked(plain) { context, boxes in shadowed(context, boxes) }
+        let shadowQuote = try await quote(shadow)
+        try require(shadowQuote.detections.isEmpty && shadowQuote.text.isEmpty, "phone shadow: false marks \(shadowQuote.detections)")
+        let shadowHighlight = marked(plain) { context, boxes in
+            let band = union(boxes("나는 처음으로", "나는 처음으로 돌아가"))
+            context.setBlendMode(.multiply)
+            context.setFillColor(CGColor(red: 1, green: 0.93, blue: 0.25, alpha: 0.85))
+            context.fill(band.insetBy(dx: -4, dy: band.height * 0.05))
+            shadowed(context, boxes)
+        }
+        let shadowHighlightQuote = try await quote(shadowHighlight)
+        try require(shadowHighlightQuote.text == "나는 처음으로 돌아가", "highlighter inside the shadow: \(shadowHighlightQuote.text)")
+        print("PASS phone shadow is not a highlighter; a highlighter inside it still is: \(shadowHighlightQuote.text)")
+
+        // A pale highlighter over several neighbouring lines on lit paper must not be taken for the lighting
+        // (PR #30 Codex review: the local white point absorbed a (255, 245, 220) fill and erased it).
+        // Tightly set lines (Codex's case: 30px glyphs on 36px spacing) under a broad marker leave no bare paper
+        // between the highlighted lines.
+        // Sixteen lines with five consecutive ones highlighted whole: the fill fills the ±4-line-height
+        // neighbourhood of the middle lines, while the page stays two-thirds plain paper (page-wide white point
+        // and the 60% coloured-paper guard unaffected).
+        let longPage = [
+            "오늘은 도서관에서 오래된 책을 읽었다. 창가에 앉아", "마음에 남는 문장을 천천히 옮겨 적었다. 바람이",
+            "불어와 책장이 넘어갔다. 나는 처음으로 돌아가", "마지막 문장을 한 번 더 읽었다. 해가 지고",
+            "거리에는 사람들이 바쁘게 지나갔다. 나는", "가방을 챙겨 조용히 집으로 걸어갔다. 저녁",
+            "바람이 차가웠지만 마음은 따뜻했다. 오늘", "읽은 문장들이 오래 남을 것 같았다. 집에",
+            "돌아와 차를 한 잔 마시고 책을 다시", "펼쳐 마지막 장을 천천히 읽었다. 밤이",
+            "깊어지자 창밖이 조용해졌다. 나는 등을", "켜고 공책에 오늘의 생각을 적었다. 작은",
+            "글씨로 빼곡하게 쓴 문장들이 보였다. 내일은", "다른 책을 빌려 와야겠다고 생각했다. 그리고",
+            "불을 끄고 침대에 누웠다. 잠이 오기", "전까지 읽은 문장을 떠올렸다."
+        ]
+        let tight = try await recognize(render(longPage, size: CGSize(width: 1400, height: 940), lineSpacing: 1.2))
+        try require(OCRLineJoiner.joined(tight.lines.map(\.text)) == OCRLineJoiner.joined(longPage),
+                    "tight Korean page not recognized exactly: \(tight.lines.map(\.text))")
+        let palePhrases = longPage[5...9].map { ($0, $0) }
+        let paleHighlight = marked(tight) { context, boxes in
+            context.setFillColor(CGColor(red: 1, green: 245 / 255, blue: 220 / 255, alpha: 1))
+            for (line, phrase) in palePhrases {
+                let band = union(boxes(line, phrase))
+                context.setBlendMode(.multiply)
+                context.fill(CGRect(x: band.minX - 4, y: band.minY - band.height * 0.12, width: band.width + 8, height: band.height * 1.24))
+            }
+        }
+        let paleGlyphs = palePhrases.reduce(0) { $0 + $1.1.filter { !$0.isWhitespace }.count }
+        let paleFound = try await quote(paleHighlight).detections.reduce(0) { $0 + $1.highlighterCount }
+        try require(Double(paleFound) >= Double(paleGlyphs) * 0.9, "pale highlighter on lit paper: \(paleFound)/\(paleGlyphs) glyphs")
+        print("PASS pale highlighter across neighbouring lines survives the local white point: \(paleFound)/\(paleGlyphs) glyphs")
 
         // English: pink highlighter on part of a sentence stays a phrase, snapped to words.
         let englishLines = ["Today we read an old book at the library.", "Then we wrote down a sentence to remember."]
