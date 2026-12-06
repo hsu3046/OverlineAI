@@ -436,6 +436,10 @@ nonisolated private struct PaperModel {
 /// The paper's colour drifts across one photo: the phone's own shadow is dimmer and warmer than the lit part of
 /// the page, and dividing by a dim mean turns that small cast into "colour". Highlighter colour is therefore judged
 /// against the paper near each glyph (2026-12-06 device photo: plain lines in the phone's shadow read as highlighted).
+///
+/// The correction only applies where the paper is actually darker. A highlighter fill can dominate a neighbourhood
+/// as easily as a shadow can, but a pale fill barely dims the paper; correcting lit paper erased pale highlights
+/// across neighbouring lines (PR #30 Codex review).
 nonisolated private struct IlluminationMap {
     struct Tint {
         var red = 1.0, green = 1.0, blue = 1.0
@@ -444,11 +448,20 @@ nonisolated private struct IlluminationMap {
     /// The largest colour shift accepted as lighting. A highlighter is far more saturated, so even a neighbourhood
     /// dominated by highlighted lines can cancel only this much of it.
     static let maximumShift = 0.12
+    /// Paper at least this bright (relative to the page's paper) is lit: no colour correction.
+    static let litBrightness = 0.9
+    /// Paper this dim or dimmer is in shadow: full correction. Linear in between.
+    static let shadowBrightness = 0.65
+
+    private struct Cell {
+        let tint: Tint
+        let brightness: Double
+    }
 
     private let cellSize: Int
     private let columns: Int
     private let rows: Int
-    private let tints: [Tint?]
+    private let cells: [Cell?]
 
     init(raster: Raster, lines: [LineGeometry], paper: PaperModel, cellSize: Int) {
         let cellSize = max(cellSize, 4)
@@ -468,7 +481,8 @@ nonisolated private struct IlluminationMap {
                 }
             }
         }
-        tints = buckets.map { pixels in
+        let paperLuma = Pixel(red: paper.red, green: paper.green, blue: paper.blue).luma
+        cells = buckets.map { pixels in
             guard pixels.count >= 6 else { return nil }
             // Bright pixels are paper (or a highlighter fill); dark ones are print.
             let cut = pixels.map(\.luma).sorted()[Int(Double(pixels.count - 1) * 0.6)]
@@ -478,32 +492,38 @@ nonisolated private struct IlluminationMap {
             let blue = bright.map { $0.blue / paper.blue }.reduce(0, +)
             let mean = (red + green + blue) / 3
             guard mean > 0 else { return nil }
-            return Tint(red: red / mean, green: green / mean, blue: blue / mean)
+            return Cell(
+                tint: Tint(red: red / mean, green: green / mean, blue: blue / mean),
+                brightness: bright.map(\.luma).reduce(0, +) / Double(bright.count) / paperLuma
+            )
         }
         self.cellSize = cellSize
         self.columns = columns
         self.rows = rows
     }
 
-    /// The median lighting colour within `radius` pixels, capped at `maximumShift` from the page-wide white point.
+    /// The median lighting colour within `radius` pixels: none on lit paper, and in shadow at most `maximumShift`
+    /// from the page-wide white point.
     func tint(x: Int, y: Int, radius: Int) -> Tint {
         let reach = max(1, radius / cellSize)
         let column = x / cellSize, row = y / cellSize
-        var nearby: [Tint] = []
+        var nearby: [Cell] = []
         for r in max(0, row - reach)...min(rows - 1, row + reach) {
             for c in max(0, column - reach)...min(columns - 1, column + reach) {
-                if let tint = tints[r * columns + c] { nearby.append(tint) }
+                if let cell = cells[r * columns + c] { nearby.append(cell) }
             }
         }
         guard !nearby.isEmpty else { return Tint() }
         func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
-        var tint = Tint(red: median(nearby.map(\.red)), green: median(nearby.map(\.green)), blue: median(nearby.map(\.blue)))
+        let darkness = (Self.litBrightness - median(nearby.map(\.brightness))) / (Self.litBrightness - Self.shadowBrightness)
+        let strength = min(max(darkness, 0), 1)
+        guard strength > 0 else { return Tint() }
+        let tint = Tint(
+            red: median(nearby.map(\.tint.red)), green: median(nearby.map(\.tint.green)), blue: median(nearby.map(\.tint.blue))
+        )
         let spread = max(tint.red, tint.green, tint.blue) - min(tint.red, tint.green, tint.blue)
-        if spread > Self.maximumShift {
-            let scale = Self.maximumShift / spread
-            tint = Tint(red: 1 + (tint.red - 1) * scale, green: 1 + (tint.green - 1) * scale, blue: 1 + (tint.blue - 1) * scale)
-        }
-        return tint
+        let scale = strength * min(1, Self.maximumShift / max(spread, .ulpOfOne))
+        return Tint(red: 1 + (tint.red - 1) * scale, green: 1 + (tint.green - 1) * scale, blue: 1 + (tint.blue - 1) * scale)
     }
 }
 
