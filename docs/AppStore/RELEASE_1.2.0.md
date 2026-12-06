@@ -1,6 +1,6 @@
 # 1.2.0 (8) 배포
 
-기준일: 2026-12-06. 소스: main `1f7a4e6` + 버전 올림(`release/1.2.0`). 공개 방식: 승인 후 자동 공개(AFTER_APPROVAL, 1.1.0과 동일) — 사용자 확인 대기.
+기준일: 2026-12-06. 소스: main `1f7a4e6` + 버전 올림(`release/1.2.0`). 공개 방식: 승인 후 자동 공개(AFTER_APPROVAL, 1.1.0과 동일). 아래 새 기능 문구는 사용자 확인 후 그대로 API로 반영·제출했다.
 
 ## 범위
 
@@ -48,4 +48,8 @@ Fixes and improvements
 
 ## 제출 기록
 
-(제출 후 채움)
+- 검증: `Tests/*/run.sh` 10묶음 + `Tests/Localization/check.py`(587항목) 통과. Release Archive: 앱·위젯 1.2.0 (8), 최소 iOS 17.0, 팀 9BF5ZBVYYF, App Group `group.vote.aib.bzogak`, `BZOGAKPCCEnabled` 없음.
+- 업로드 2026-12-06 15:53 KST → `VALID`. build `99972563-dbef-4339-9f05-365619e76b63`.
+- 버전 `e80812bd-0c73-400d-b548-a0c75e7a5d56` 생성(build 연결 + `releaseType=AFTER_APPROVAL`). ko·ja·en-US 새 기능 교체, 설명·키워드·심사 메모는 1.1.0에서 복사된 그대로.
+- reviewSubmission `6788f89c-14fa-4866-9b2b-d9d122c75c61` 제출 2026-12-06 06:57 UTC → `WAITING_FOR_REVIEW`.
+- 미검증: 자동 제안의 실기기 카메라 촬영(실제 책 형광펜·볼펜·연필)과 설정 토글 끔 동작은 확인하지 못했다(#29 체크리스트).
