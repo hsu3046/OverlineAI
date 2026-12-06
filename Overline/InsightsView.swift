@@ -2210,8 +2210,9 @@ private struct HighlightPickerSheet: View {
     }
 
     private func filteredHighlights(in book: ReadingBook) -> [Highlight] {
-        guard !searchQuery.isEmpty else { return book.highlights }
-        return book.highlights.filter { highlightMatches($0, in: book) }
+        let highlights = book.highlights.sortedForBookList()
+        guard !searchQuery.isEmpty else { return highlights }
+        return highlights.filter { highlightMatches($0, in: book) }
     }
 
     private func bookMatches(_ book: ReadingBook) -> Bool {

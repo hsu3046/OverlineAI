@@ -895,7 +895,7 @@ private struct HighlightBrowserSheet: View {
     }
 
     private var filteredHighlights: [Highlight] {
-        library.recentHighlights.filter { highlight in
+        let matches = library.recentHighlights.filter { highlight in
             let matchesBook = selectedBookID.map { library.bookID(containing: highlight.id) == $0 } ?? true
             guard matchesBook else { return false }
 
@@ -915,6 +915,8 @@ private struct HighlightBrowserSheet: View {
 
             return searchableText.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
+        // One book selected: page order. All books: capture order.
+        return selectedBookID == nil ? matches : matches.sortedForBookList()
     }
 
     private func deleteHighlight(_ highlight: Highlight) {
@@ -1178,9 +1180,10 @@ struct ScrapbookView: View {
 
     private func filteredHighlights(in book: ReadingBook) -> [Highlight] {
         let query = searchText.trimmed
-        guard !query.isEmpty else { return book.highlights }
+        let highlights = book.highlights.sortedForBookList()
+        guard !query.isEmpty else { return highlights }
 
-        return book.highlights.filter { highlight in
+        return highlights.filter { highlight in
             [
                 highlight.text,
                 highlight.memo,
