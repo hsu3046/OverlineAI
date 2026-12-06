@@ -17,14 +17,29 @@ nonisolated struct OCRMarkDetection: Sendable, Equatable {
     let underlineCount: Int
 }
 
-/// Finds highlighter fills and pen/pencil underlines a reader already made on a printed page.
+/// Finds highlighter fills and coloured pen underlines a reader already made on a printed page.
 /// Vision reports no such attribute, so this samples the photo around each OCR glyph box:
 /// - highlighter: paper-relative colour behind the glyphs (white balance from the page's paper colour),
-/// - underline: a continuous ink run in the gap after the line (below a horizontal line, right of a vertical column)
-///   that crosses glyph gaps, which separates it from glyph bottoms and descenders.
+/// - underline: a continuous coloured ink run in the gap after the line (below a horizontal line, right of a vertical
+///   column) that crosses glyph gaps, which separates it from glyph bottoms and descenders.
+/// Black pen and pencil are out of scope (2026-12-06 user decision): on a photo they cannot be told from printed rules.
 nonisolated enum OCRMarkDetector {
     /// Pages where most glyphs look "marked" are tinted paper, colour boxes or ruled notebooks, not reader marks.
     static let maximumMarkedShare = 0.6
+    /// The least share of coloured ink on an underline path. Measured 2026-12-06 on three book photos at full and
+    /// 1080px resolution: printed rules, box borders and ornaments 0.00; blue pen lines 0.53–1.00 (a pen crossing
+    /// black glyph strokes reads partly black).
+    static let minimumUnderlineColourShare = 0.3
+    /// Printed layout around a line, in line heights. A box or table border runs on past the text and turns a corner;
+    /// a hand line stops where the reader stopped. Measured on the same photos: printed borders ran 3–8 past the text
+    /// or met a 1.3–6 tall perpendicular line; pen lines ran at most 0.9, stopped at most 0.13 past the last glyph,
+    /// and met at most 1.4 there (a glyph stroke the pen crossed). A perpendicular line among the glyphs may be a
+    /// glyph, so it needs `printedRuleCorner`; one clear of the glyphs, in bare paper, is a box side at
+    /// `printedRuleClearCorner` (a one-line box is only about 1.6 tall).
+    static let printedRuleOverrun = 3.0
+    static let printedRuleCorner = 2.0
+    static let printedRuleClearCorner = 1.0
+    static let printedRuleClearance = 0.25
 
     static func detect(in image: CGImage, lines: [OCRMarkLine]) -> [OCRMarkDetection] {
         guard let raster = Raster(image: image) else { return [] }
@@ -37,15 +52,24 @@ nonisolated enum OCRMarkDetector {
         let illuminationRadius = Int(bodyThickness * 4)
         var highlighter: [String: [Bool]] = [:]
         var underline: [String: [Bool]] = [:]
+        let backgroundsByLine = Dictionary(uniqueKeysWithValues: geometries.map { geometry in
+            (geometry.id, geometry.boxes.map { box in box.map { geometry.background(near: $0, raster: raster) } })
+        })
+        let printTops = Dictionary(uniqueKeysWithValues: geometries.map { geometry in
+            (geometry.id, geometry.boxes.indices.map { index -> Int? in
+                guard let box = geometry.boxes[index], let background = backgroundsByLine[geometry.id]?[index] else { return nil }
+                return geometry.printTop(of: box, background: background, raster: raster, paper: paper)
+            })
+        })
         for geometry in geometries {
-            let backgrounds = geometry.boxes.map { box in box.map { geometry.background(near: $0, raster: raster) } }
+            let backgrounds = backgroundsByLine[geometry.id] ?? []
             highlighter[geometry.id] = highlighterFlags(
                 for: geometry, backgrounds: backgrounds, raster: raster, paper: paper,
                 tint: { illumination.tint(x: $0, y: $1, radius: illuminationRadius) }
             )
             underline[geometry.id] = underlineFlags(
                 for: geometry, bodyThickness: bodyThickness, backgrounds: backgrounds,
-                neighbors: geometries, raster: raster, paper: paper
+                neighbors: geometries, printTops: printTops, raster: raster, paper: paper
             )
         }
 
@@ -100,8 +124,10 @@ nonisolated enum OCRMarkDetector {
             }
             let blocks = Dictionary(grouping: group.indices, by: root).values.map { $0.map { group[$0] } }
             func typicalLength(_ block: [LineGeometry]) -> Double {
+                // A full line of the block, not its median: a diagram's many short labels join the body block and
+                // dragged its median down to a facing-page sliver's length (2026-12-06 device photo).
                 let lengths = block.map { Double($0.alongExtent!.count) }.sorted()
-                return lengths[lengths.count / 2]
+                return lengths[Int(Double(lengths.count - 1) * 0.9)]
             }
             let longest = blocks.map(typicalLength).max() ?? 0
             for block in blocks where typicalLength(block) >= longest * 0.5 {
@@ -147,18 +173,21 @@ nonisolated enum OCRMarkDetector {
     /// A carried path cell for underline tracking: ink count plus least-squares sums for straightness.
     private struct PathCell {
         var count = 0
+        var coloured = 0
         var start = 0
         var gap = 0
         var occluded = 0
         var sumA = 0.0, sumC = 0.0, sumAA = 0.0, sumAC = 0.0, sumCC = 0.0
 
         var isAlive: Bool { count > 0 }
+        var colourShare: Double { Double(coloured) / Double(max(count, 1)) }
 
-        func extended(along: Int, cross: Int) -> PathCell {
+        func extended(along: Int, cross: Int, isColoured: Bool) -> PathCell {
             var next = self
             if count == 0 { next.start = along }
             let a = Double(along), c = Double(cross)
             next.count += 1
+            if isColoured { next.coloured += 1 }
             next.gap = 0
             next.occluded = 0
             next.sumA += a; next.sumC += c; next.sumAA += a * a; next.sumAC += a * c; next.sumCC += c * c
@@ -174,17 +203,25 @@ nonisolated enum OCRMarkDetector {
             let variance = ((sumCC - sumC * sumC / n) - slope * (sumAC - sumA * sumC / n)) / n
             return (slope, max(variance, 0).squareRoot())
         }
+
+        /// The best-fit line's cross position at `along`.
+        func cross(at along: Int) -> Int? {
+            guard let fit else { return nil }
+            let intercept = (sumC - fit.slope * sumA) / Double(count)
+            return Int((intercept + fit.slope * Double(along)).rounded())
+        }
     }
 
     /// Hand-drawn lines cross glyph bottoms at a slant, so the band starts inside the glyph box. A mark is a long,
     /// straight, connected ink path: black print never connects across many glyph gaps in a straight line.
     /// Inside the glyphs only coloured ink counts (black print would contaminate the path); in the gap after the
-    /// line, dark ink (black pen, pencil) counts too.
+    /// line, dark ink also carries a path across a dense or faded stretch, but the path as a whole must be coloured.
     private static func underlineFlags(
         for geometry: LineGeometry,
         bodyThickness: Double,
         backgrounds: [Double?],
         neighbors: [LineGeometry],
+        printTops: [String: [Int?]],
         raster: Raster,
         paper: PaperModel
     ) -> [Bool] {
@@ -207,13 +244,17 @@ nonisolated enum OCRMarkDetector {
                   let box = geometry.boxes[index], let background = backgrounds[index] else { return nil }
             var bandEnd = box.crossUpper + Int((thickness * 0.8).rounded())
             for follower in followers {
-                if let next = follower.nearestBoxIndex(to: along, maximumDistance: thickness).flatMap({ follower.boxes[$0] }) {
-                    bandEnd = min(bandEnd, next.crossLower)
+                if let next = follower.nearestBoxIndex(to: along, maximumDistance: thickness),
+                   let top = printTops[follower.id]?[next] ?? follower.boxes[next]?.crossLower {
+                    bandEnd = min(bandEnd, top)
                 }
             }
             return Column(
                 index: index,
-                bandStart: box.crossUpper - Int((thickness * 0.55).rounded()),
+                // A steep hand line climbs into the glyph bodies; up to this line's own printed ink it is still
+                // under this line (only coloured ink counts there). 2026-12-06 device frame: the line left a band
+                // that stopped 0.55 of a padded box above its bottom, and half the underline was lost.
+                bandStart: min(box.crossUpper - Int((thickness * 0.55).rounded()), printTops[geometry.id]?[index] ?? box.crossLower),
                 gapStart: box.crossUpper - Int((thickness * 0.05).rounded()),
                 bandEnd: bandEnd,
                 background: background
@@ -237,6 +278,8 @@ nonisolated enum OCRMarkDetector {
         let maximumOcclusion = max(3, Int((thickness * 0.25).rounded()))
         var cells = Array(repeating: PathCell(), count: rowUpper - rowLower)
         var covered = Array(repeating: false, count: end - start)
+        // Straight paths long enough to be a line, keyed by their first column; judged as a whole once traced.
+        var candidates: [Int: (end: Int, path: PathCell)] = [:]
 
         for (offset, column) in columns.enumerated() {
             let along = start + offset
@@ -244,6 +287,7 @@ nonisolated enum OCRMarkDetector {
             for row in cells.indices {
                 let cross = rowLower + row
                 var isInk = false
+                var isColouredInk = false
                 var isPrintOcclusion = false
                 if let column, cross >= column.bandStart, cross < column.bandEnd,
                    let pixel = geometry.pixel(along: along, cross: cross, raster: raster) {
@@ -253,7 +297,7 @@ nonisolated enum OCRMarkDetector {
                         guard let pixel else { return false }
                         return pixel.luma < column.background * 0.97 && paper.chroma(of: pixel) >= paper.inkChromaThreshold
                     }
-                    let isColouredInk = isColoured(pixel) &&
+                    isColouredInk = isColoured(pixel) &&
                         !isColoured(geometry.pixel(along: along, cross: cross - strokeReach, raster: raster)) &&
                         !isColoured(geometry.pixel(along: along, cross: cross + strokeReach, raster: raster))
                     let isGapInk = cross >= column.gapStart && pixel.luma < column.background * 0.8
@@ -264,13 +308,14 @@ nonisolated enum OCRMarkDetector {
                     for neighbour in max(0, row - 1)...min(cells.count - 1, row + 1) where cells[neighbour].count > best.count {
                         best = cells[neighbour]
                     }
-                    next[row] = best.extended(along: along, cross: cross)
+                    next[row] = best.extended(along: along, cross: cross, isColoured: isColouredInk)
                     let path = next[row]
                     if path.count >= minimumLength, along - path.start >= minimumLength,
                        let fit = path.fit, abs(fit.slope) <= 0.3,
                        // A hand line wavers more the longer it gets; glyph chains are short and jagged.
                        fit.residual <= thickness * 0.15 + Double(along - path.start) * 0.01 {
-                        for index in (path.start - start)...offset { covered[index] = true }
+                        // Columns only advance, so the latest record of a start is its longest path.
+                        candidates[path.start] = (along, path)
                     }
                 } else if isPrintOcclusion, cells[row].isAlive, cells[row].occluded < maximumOcclusion {
                     next[row] = cells[row]
@@ -283,6 +328,17 @@ nonisolated enum OCRMarkDetector {
             cells = next
         }
 
+        // A reader's line is coloured ink that stops on its own; printed rules are black or run on into a box.
+        func background(at along: Int) -> Double {
+            columns[min(max(along - start, 0), columns.count - 1)]?.background ?? 255
+        }
+        for (pathStart, candidate) in candidates
+            where candidate.path.colourShare >= minimumUnderlineColourShare &&
+            !isPrintedRule(candidate.path, from: pathStart, to: candidate.end, geometry: geometry,
+                           raster: raster, paper: paper, background: background) {
+            for index in (pathStart - start)...(candidate.end - start) { covered[index] = true }
+        }
+
         for offset in geometry.glyphOffsets {
             guard let box = geometry.boxes[offset] else { continue }
             let range = max(box.alongLower - start, 0)..<min(box.alongUpper - start, covered.count)
@@ -290,6 +346,71 @@ nonisolated enum OCRMarkDetector {
             flags[offset] = Double(range.filter { covered[$0] }.count) / Double(box.alongUpper - box.alongLower) >= 0.5
         }
         return flags
+    }
+
+    /// A box or table border: the line keeps going well past the text it sits under, or turns a corner where it ends.
+    /// Judged by shape only, so a border printed in colour is caught as well as a black one.
+    private static func isPrintedRule(
+        _ path: PathCell,
+        from pathStart: Int,
+        to pathEnd: Int,
+        geometry: LineGeometry,
+        raster: Raster,
+        paper: PaperModel,
+        background: (Int) -> Double
+    ) -> Bool {
+        let height = max(geometry.thickness, 1)
+        func isInk(along: Int, cross: Int, background: Double) -> Bool {
+            guard let pixel = geometry.pixel(along: along, cross: cross, raster: raster) else { return false }
+            return pixel.luma < background * 0.8 ||
+                (pixel.luma < background * 0.97 && paper.chroma(of: pixel) >= paper.inkChromaThreshold)
+        }
+        // Follows the fitted line beyond one end, allowing the small breaks of a scanned or photographed rule.
+        func runOn(from end: Int, step: Int) -> Int {
+            let limit = Int(height * printedRuleOverrun) + 1
+            let paperLevel = background(end)
+            var along = end, last = end, gap = 0
+            while abs(along - end) <= limit, gap <= 2 {
+                along += step
+                guard let centre = path.cross(at: along) else { return end }
+                if (centre - 2...centre + 2).contains(where: { isInk(along: along, cross: $0, background: paperLevel) }) {
+                    last = along
+                    gap = 0
+                } else {
+                    gap += 1
+                }
+            }
+            return last
+        }
+        // The longest perpendicular ink run through the line near where it stops.
+        func perpendicularRun(at end: Int) -> Int {
+            let reach = Int(height * 3)
+            let paperLevel = background(end)
+            var longest = 0
+            for along in (end - 4)...(end + 4) {
+                guard let centre = path.cross(at: along) else { continue }
+                var run = 0
+                for cross in (centre - reach)...(centre + reach) {
+                    if isInk(along: along, cross: cross, background: paperLevel) {
+                        run += 1
+                        longest = max(longest, run)
+                    } else {
+                        run = 0
+                    }
+                }
+            }
+            return longest
+        }
+        guard let text = geometry.alongExtent else { return false }
+        let clearance = Int(height * printedRuleClearance)
+        for (end, step) in [(pathStart, -1), (pathEnd, 1)] {
+            let stop = runOn(from: end, step: step)
+            if Double(abs(stop - end)) >= height * printedRuleOverrun { return true }
+            let isClearOfGlyphs = stop < text.lowerBound - clearance || stop >= text.upperBound + clearance
+            let corner = isClearOfGlyphs ? printedRuleClearCorner : printedRuleCorner
+            if Double(perpendicularRun(at: stop)) >= height * corner { return true }
+        }
+        return false
     }
 
     /// Spaces and a single skipped glyph inside one marked phrase belong to the phrase.
@@ -603,6 +724,23 @@ nonisolated private struct LineGeometry {
         }
         guard let best, Double(best.distance) <= maximumDistance else { return nil }
         return best.index
+    }
+
+    /// The first row of black print inside a glyph box, from the side facing the previous line. Vision's glyph boxes
+    /// can be far taller than the glyphs (2026-12-06 device photo of a curved page: 81px boxes around 30px glyphs),
+    /// so a box edge can sit above a pen line drawn in the gap before this line; the printed ink cannot.
+    /// Coloured ink (the pen itself, a highlighter) is not print.
+    func printTop(of box: AxisBox, background: Double, raster: Raster, paper: PaperModel) -> Int {
+        for cross in box.crossRange {
+            var printed = 0
+            for along in box.alongRange {
+                guard let pixel = pixel(along: along, cross: cross, raster: raster),
+                      pixel.luma < background * 0.6, paper.chroma(of: pixel) < paper.inkChromaThreshold else { continue }
+                printed += 1
+                if printed >= 2 { return cross }
+            }
+        }
+        return box.crossLower
     }
 
     /// Local paper brightness around a glyph, so page curl shadows do not read as ink.
