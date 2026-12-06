@@ -190,11 +190,15 @@ struct Runner {
     }
 
     @available(macOS 26.0, *)
-    static func quote(_ image: CGImage) async throws -> (text: String, detections: [OCRMarkDetection]) {
+    /// `padding` scales every character box's height about its centre, the way Vision pads them on some photos
+    /// (2026-12-06 device photo: 81px boxes around ~30px glyphs).
+    static func quote(_ image: CGImage, padding: CGFloat = 1) async throws -> (text: String, detections: [OCRMarkDetection]) {
         let lines = try await OCRDocumentRecognizer.recognize(in: image)
         let markLines = lines.enumerated().map {
             OCRMarkLine(id: String($0.offset), text: $0.element.text, isVertical: $0.element.isVertical,
-                        characterBoxes: $0.element.characterBoxes)
+                        characterBoxes: $0.element.characterBoxes.map { box in
+                            box.map { $0.insetBy(dx: 0, dy: -$0.height * (padding - 1) / 2) }
+                        })
         }
         let detections = OCRMarkDetector.detect(in: image, lines: markLines)
         let passages = OCRMarkSelection.passages(
@@ -247,6 +251,68 @@ struct Runner {
         }
         print("PASS no false marks: plain, warm tinted paper, coloured print, page-number ornament, facing-page sliver under a finger")
 
+        // Printed layout is not a reader's mark (2026-12-06 device photos: every box border right under a diagram label
+        // and the box top under a heading read as underlines). Black print is rejected by colour; a box or rule printed
+        // in colour only by its shape: it runs on past the text or turns a corner.
+        let printBlue = CGColor(red: 0.15, green: 0.3, blue: 0.75, alpha: 1)
+        func printedBox(_ colour: CGColor) -> CGImage {
+            marked(plain) { context, boxes in
+                let text = union(boxes("마음에 남는", "마음에 남는 문장을 천천히 옮겨 적었다."))
+                context.setStrokeColor(colour)
+                context.setLineWidth(2)
+                context.stroke(CGRect(x: text.minX - text.height * 0.8, y: text.minY - text.height * 0.3,
+                                      width: text.width + text.height * 1.6, height: text.height * 1.6))
+            }
+        }
+        func printedRule(_ colour: CGColor) -> CGImage {
+            marked(plain) { context, boxes in
+                let text = union(boxes("마음에 남는", "마음에 남는 문장을 천천히 옮겨 적었다."))
+                context.setStrokeColor(colour)
+                context.setLineWidth(3)
+                context.move(to: CGPoint(x: 20, y: text.minY - text.height * 0.25))
+                context.addLine(to: CGPoint(x: CGFloat(plain.image.width) - 20, y: text.minY - text.height * 0.25))
+                context.strokePath()
+            }
+        }
+        for (name, image) in [
+            ("black box border", printedBox(CGColor(gray: 0.1, alpha: 1))),
+            ("box border printed in colour", printedBox(printBlue)),
+            ("black rule across the page", printedRule(CGColor(gray: 0.1, alpha: 1))),
+            ("rule printed in colour across the page", printedRule(printBlue))
+        ] {
+            let result = try await quote(image)
+            try require(result.detections.isEmpty && result.text.isEmpty, "\(name): false marks \(result.detections)")
+        }
+        print("PASS printed layout is not a mark: box borders and page-wide rules, black and in colour")
+
+        // A diagram page: many short labels sit in the body block's column, and a pen-marked facing-page sliver at the
+        // edge. The labels used to drag the body block's typical line length down to the sliver's, so the sliver was
+        // kept and its mark suggested (2026-12-06 device photo).
+        let diagramSize = CGSize(width: 1400, height: 1000)
+        let diagram = render(korean, size: diagramSize, extra: { context in
+            for (index, label) in ["기억", "문장", "기록", "독서", "생각", "습관", "메모", "공책"].enumerated() {
+                (label as NSString).draw(at: NSPoint(x: 120 + CGFloat(index % 3) * 300, y: 560 - CGFloat(index) * 60),
+                                         withAttributes: [.font: NSFont.systemFont(ofSize: 30), .foregroundColor: NSColor.black])
+            }
+            for (index, sliver) in ["인간은", "증기기", "엔진을", "로 인간"].enumerated() {
+                (sliver as NSString).draw(at: NSPoint(x: 1240, y: diagramSize.height - 110 - CGFloat(index) * 76), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: 40), .foregroundColor: NSColor.black
+                ])
+            }
+            context.setBlendMode(.multiply)
+            context.setStrokeColor(CGColor(red: 0.15, green: 0.3, blue: 0.85, alpha: 1))
+            context.setLineWidth(3)
+            context.setLineCap(.round)
+            let y = diagramSize.height - 110 - 2 * 76 + 6
+            context.move(to: CGPoint(x: 1236, y: y + 1))
+            context.addLine(to: CGPoint(x: 1360, y: y - 1))
+            context.strokePath()
+        })
+        let diagramQuote = try await quote(diagram)
+        try require(diagramQuote.detections.isEmpty && diagramQuote.text.isEmpty,
+                    "facing-page sliver beside diagram labels: false marks \(diagramQuote.detections)")
+        print("PASS a pen-marked facing-page sliver is dropped even when diagram labels shorten the body block's lines")
+
         // Yellow highlighter over most of one sentence → the whole sentence.
         let highlighted = marked(plain) { context, boxes in
             let band = union(boxes("마음에 남는", "마음에 남는 문장을 천천히 옮겨 적었다"))
@@ -260,7 +326,8 @@ struct Runner {
         print("PASS yellow highlighter → whole sentence: \(highlight.text)")
 
         // A slanted blue pen line through glyph bottoms on a phrase, plus a pencil line in the gap under the
-        // last sentence: two passages with the elision marker.
+        // last sentence. Pencil and black pen are out of scope (2026-12-06 user decision: on a photo they cannot be
+        // told from printed rules), so only the pen phrase is suggested.
         let underlined = marked(plain) { context, boxes in
             let pen = union(boxes("오늘은 도서관에서", "오늘은 도서관에서"))
             context.setStrokeColor(CGColor(red: 0.12, green: 0.27, blue: 0.62, alpha: 1))
@@ -277,8 +344,8 @@ struct Runner {
             context.strokePath()
         }
         let underline = try await quote(underlined)
-        try require(underline.text == "오늘은 도서관에서 (중략) 마지막 문장을 한 번 더 읽었다.", "pen + pencil underline: \(underline.text)")
-        print("PASS slanted coloured pen through glyphs + pencil in the gap → elided quote: \(underline.text)")
+        try require(underline.text == "오늘은 도서관에서", "pen + pencil underline: \(underline.text)")
+        print("PASS slanted coloured pen through glyphs is found; a pencil line is not: \(underline.text)")
 
         // An imported photo: highlighter bands that sit below their own glyphs and spill into the line gaps,
         // plus a blue pen line under the last sentence, letterboxed exactly like the capture screen does.
@@ -305,6 +372,41 @@ struct Runner {
         let driftQuote = try await quote(drifting)
         try require(driftQuote.text == "창가에 앉아마음에 남는 문장을 천천히 옮겨 적었다.", "pen line hidden under print strokes: \(driftQuote.text)")
         print("PASS pen line drifting into the glyphs is bridged under black strokes: \(driftQuote.text)")
+
+        // Vision pads character boxes far above and below the glyphs on some photos. A pen line low in the gap then sits
+        // inside the next line's padded box, and that box top used to cut the band off above it (2026-12-06 device
+        // photo: "다 빨리 넘어간다." was missed). The band now stops at the next line's printed glyph top instead.
+        let lowInGap = marked(plain) { context, boxes in
+            let line = union(boxes("마음에 남는", "마음에 남는 문장을 천천히 옮겨 적었다."))
+            let next = union(boxes("불어와", "불어와 책장이"))
+            let y = next.maxY + (line.minY - next.maxY) * 0.3
+            context.setBlendMode(.multiply)
+            context.setStrokeColor(CGColor(red: 0.15, green: 0.3, blue: 0.85, alpha: 1))
+            context.setLineWidth(3)
+            context.setLineCap(.round)
+            context.move(to: CGPoint(x: line.minX - 4, y: y + 1))
+            context.addLine(to: CGPoint(x: line.maxX + 4, y: y - 1))
+            context.strokePath()
+        }
+        let lowQuote = try await quote(lowInGap, padding: 2.4)
+        try require(lowQuote.text == "창가에 앉아마음에 남는 문장을 천천히 옮겨 적었다.", "pen line inside the next line's padded box: \(lowQuote.text)")
+
+        // A pen line that climbs from the gap past the middle of its own glyphs, with padded boxes: the band used to
+        // start halfway up the padded box and lost the line's upper half (2026-12-06 device photo at 1080 px: half of
+        // the first underline). The band now reaches up to the line's own printed glyph top.
+        let climbing = marked(plain) { context, boxes in
+            let line = union(boxes("마음에 남는", "마음에 남는 문장을 천천히 옮겨 적었다."))
+            context.setBlendMode(.multiply)
+            context.setStrokeColor(CGColor(red: 0.15, green: 0.45, blue: 0.75, alpha: 1))
+            context.setLineWidth(3)
+            context.setLineCap(.round)
+            context.move(to: CGPoint(x: line.minX - 4, y: line.minY - line.height * 0.12))
+            context.addLine(to: CGPoint(x: line.maxX + 4, y: line.minY + line.height * 0.75))
+            context.strokePath()
+        }
+        let climbQuote = try await quote(climbing, padding: 2.4)
+        try require(climbQuote.text == "창가에 앉아마음에 남는 문장을 천천히 옮겨 적었다.", "pen line climbing into the glyphs: \(climbQuote.text)")
+        print("PASS padded Vision boxes: a pen line low in the gap and one climbing into the glyphs are both found")
 
         // The phone's shadow over the right of the page: dimmer and warmer paper is not a highlighter, while a real
         // highlighter inside the shadow still is. 2026-12-06 device photo: plain lines in the shadow read as highlighted.

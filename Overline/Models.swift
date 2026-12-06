@@ -189,6 +189,38 @@ nonisolated struct Highlight: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+extension Highlight {
+    /// The page number the reader saved ("p.42" → 42), or nil when none was given.
+    nonisolated var pageNumber: Int? { Self.firstPageNumber(in: pageReference) }
+
+    /// First page of a page reference: "p.42" → 42, a range "p.42-43" → 42. Removing every
+    /// non-digit instead would read the range as page 4243.
+    nonisolated static func firstPageNumber(in reference: String) -> Int? {
+        let isDigit: (Character) -> Bool = { $0.isASCII && $0.isNumber }
+        let digits = reference.drop { !isDigit($0) }.prefix(while: isDigit)
+        return digits.isEmpty ? nil : Int(digits.prefix(4))
+    }
+}
+
+extension Array where Element == Highlight {
+    /// Order for one book's list: quotes without a page number first, newest capture first;
+    /// then by page, later pages on top, newest capture first within a page.
+    nonisolated func sortedForBookList() -> [Highlight] {
+        enumerated().sorted { lhs, rhs in
+            switch (lhs.element.pageNumber, rhs.element.pageNumber) {
+            case (nil, .some): return true
+            case (.some, nil): return false
+            case let (.some(left), .some(right)) where left != right: return left > right
+            default:
+                if lhs.element.createdAt != rhs.element.createdAt {
+                    return lhs.element.createdAt > rhs.element.createdAt
+                }
+                return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
+}
+
 nonisolated struct LibraryInsight: Identifiable, Hashable, Codable, Sendable {
     var id: UUID
     var categoryRaw: String

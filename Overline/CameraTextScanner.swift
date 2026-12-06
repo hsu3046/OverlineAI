@@ -1400,8 +1400,8 @@ final class CameraTextScanner {
             return
         }
 
-        // A drawn selection replaces the reader-mark suggestion.
-        dismissReaderMarkSuggestion()
+        // The reader-mark suggestion stays: reading for a stroke may still match nothing.
+        // CaptureView drops it when the stroke's selection commits.
         stopSwipeRecognition(clearResults: false)
         lines.removeAll()
         recognitionUpdateCount = 0
@@ -1541,13 +1541,21 @@ final class CameraTextScanner {
             )
             self.readerMarkTask = nil
             guard !fragments.isEmpty else { return }
+            Logger(subsystem: "vote.aib.bzogak", category: "CameraScanner").info(
+                "reader_marks_suggested fragments=\(fragments.count, privacy: .public) characters=\(fragments.reduce(0) { $0 + $1.text.count }, privacy: .public)"
+            )
             self.readerMarkSuggestion = CameraReaderMarkSuggestion(
                 lines: result.lines, page: result.page, fragments: fragments, passageCount: completePassages.count
             )
         }
     }
 
-    func dismissReaderMarkSuggestion() {
+    func dismissReaderMarkSuggestion(caller: String = #function) {
+        if readerMarkSuggestion != nil || readerMarkTask != nil {
+            Logger(subsystem: "vote.aib.bzogak", category: "CameraScanner").info(
+                "reader_marks_dismissed caller=\(caller, privacy: .public) had_suggestion=\(self.readerMarkSuggestion != nil, privacy: .public) had_task=\(self.readerMarkTask != nil, privacy: .public)"
+            )
+        }
         readerMarkTask?.cancel()
         readerMarkTask = nil
         readerMarkSuggestion = nil

@@ -36,6 +36,32 @@ enum SentenceTests {
         try Runner.require(selected([ja, neighbor], [CGPoint(x: 75, y: 5), CGPoint(x: 75, y: 55)]) == "隣の文章です。", "vertical margin stroke should select preceding column")
         let continuation = [line("first", "これは長い", 80, 0, vertical: true), line("second", "一つの文です。別の文です。", 60, 0, vertical: true)]
         try Runner.require(selected(continuation, [CGPoint(x: 85, y: 0), CGPoint(x: 85, y: 45)]) == "これは長い一つの文です。", "cross-column sentence expansion failed")
+        // A page whose last paragraph runs on to the next page (no full stop), followed by
+        // a figure title and labels that have no full stops either, plus the facing page.
+        let figurePage = [
+            line("body-1", "첫 문장입니다. 둘째 문장은 이렇게", 0, 0),
+            line("body-2", "다음 쪽으로 계속 이어지는 중이고", 0, 20),
+            line("body-3", "마침표 없이 이 쪽이 끝난다", 0, 40),
+            line("facing-1", "옆쪽 본문", 400, 20),
+            line("facing-2", "옆쪽 둘째 줄", 400, 40),
+            line("figure-title", "그림 3 마음이 움직이는 순서", 0, 80),
+            line("label-1", "입력", 10, 105),
+            line("label-2", "처리 단계", 60, 105),
+            line("label-3", "결과 요약", 10, 120)
+        ]
+        let figureSlices = OCRSentenceSelector.select(lines: figurePage, points: [CGPoint(x: 5, y: 47), CGPoint(x: 120, y: 47)])
+        try Runner.require(figureSlices.map(\.lineID) == ["body-1", "body-2", "body-3"],
+                           "unterminated paragraph leaked into figure or facing page: \(figureSlices.map(\.lineID))")
+        try Runner.require(selected(figurePage, [CGPoint(x: 5, y: 47), CGPoint(x: 120, y: 47)])
+                           == "둘째 문장은 이렇게다음 쪽으로 계속 이어지는 중이고마침표 없이 이 쪽이 끝난다",
+                           "unterminated paragraph sentence was cut inside its block")
+        // An indented first line and a short last line share no horizontal extent, but they
+        // are one paragraph whichever of the two the stroke lands on.
+        let indented = [line("indent-1", "들여 쓴 첫 줄이 길게 이어지며 다음 줄로 넘어가", 20, 0), line("indent-2", "끝.", 0, 20)]
+        for points in [[CGPoint(x: 30, y: 7), CGPoint(x: 200, y: 7)], [CGPoint(x: 0, y: 27), CGPoint(x: 28, y: 27)]] {
+            let ids = OCRSentenceSelector.select(lines: indented, points: points).map(\.lineID)
+            try Runner.require(ids == ["indent-1", "indent-2"], "indented paragraph split from its short last line: \(ids)")
+        }
         let decimal = line("decimal", "값은 3.14입니다. 다음 문장입니다.", 0, 0)
         try Runner.require(selected([decimal], [CGPoint(x: 5, y: 5), CGPoint(x: 90, y: 5)]) == "값은 3.14입니다.", "decimal split sentence")
         let quote = line("quote", "「本を読む。」次の文です。", 0, 0)
@@ -52,6 +78,6 @@ enum SentenceTests {
         try Runner.require(fragment.rect.width == CGFloat(slice.range.count) * 10, "highlight extends past sentence")
         try Runner.require(OCRSentenceSelector.fragment(text: korean.text, characterBoxes: [], lineRect: korean.rect, range: slice.range) == nil,
                            "missing geometry produced a misleading highlight")
-        print("PASS sentence targeting: Korean/Japanese, neighbors, cross-column, quotes, decimals, ambiguity")
+        print("PASS sentence targeting: Korean/Japanese, neighbors, cross-column, text block, indent, quotes, decimals, ambiguity")
     }
 }
