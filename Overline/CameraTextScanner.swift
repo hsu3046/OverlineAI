@@ -1400,8 +1400,8 @@ final class CameraTextScanner {
             return
         }
 
-        // A drawn selection replaces the reader-mark suggestion.
-        dismissReaderMarkSuggestion()
+        // The reader-mark suggestion stays: reading for a stroke may still match nothing.
+        // CaptureView drops it when the stroke's selection commits.
         stopSwipeRecognition(clearResults: false)
         lines.removeAll()
         recognitionUpdateCount = 0
