@@ -1908,6 +1908,9 @@ private struct CaptureStage: View {
         cancelPendingCameraMiss()
         cancelDelayedCameraRecognition()
         confirmedCameraLines = cameraScanner.selectedLineSnapshots(for: selectedCameraLineIDs)
+        captureMetricsLogger.info(
+            "camera_commit ids=\(selectedCameraLineIDs.count, privacy: .public) lines=\(confirmedCameraLines.count, privacy: .public) characters=\(confirmedCameraLines.reduce(0) { $0 + $1.text.count }, privacy: .public) gestures=\(pendingCameraGestures.count, privacy: .public) suggestion=\(cameraScanner.readerMarkSuggestion != nil, privacy: .public) whole_page=\(isWholePageRecognitionPending, privacy: .public)"
+        )
         withAnimation(.easeOut(duration: 0.16)) {
             activeHighlighterPoints.removeAll()
         }
@@ -2134,6 +2137,9 @@ private struct CaptureStage: View {
 
     private func beginCameraStroke(at point: CGPoint, in size: CGSize) {
         // Drawing is the reader's own choice; it replaces the reader-mark suggestion.
+        captureMetricsLogger.info(
+            "camera_stroke_begin mode=\(String(describing: primaryCaptureMode), privacy: .public) suggestion=\(cameraScanner.readerMarkSuggestion != nil, privacy: .public) locked=\(isCaptureLocked, privacy: .public) selected=\(selectedCameraLineIDs.count, privacy: .public)"
+        )
         cameraScanner.dismissReaderMarkSuggestion()
         cancelPendingCameraCommit()
         cancelPendingCameraMiss()

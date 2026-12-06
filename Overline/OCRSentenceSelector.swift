@@ -43,9 +43,13 @@ nonisolated enum OCRSentenceSelector {
         guard let best = candidates.first else { return [] }
         if candidates.count > 1, candidates[1].1 - best.1 < 2 { return [] }
 
+        // A sentence never leaves the anchor's text block. Without this, a paragraph
+        // that ends without a full stop (it continues on the next page) swallows the
+        // figure title, labels and caption below it, which have no full stops either.
+        let block = Set(textBlock(around: best.0, in: lines).map(\.id))
         var document = ""
         var spans: [Span] = []
-        for line in lines {
+        for line in lines where block.contains(line.id) {
             if !document.isEmpty { document += OCRLineJoiner.inlineSeparator(between: document, and: line.text) }
             let start = document.count
             document += line.text
@@ -91,6 +95,44 @@ nonisolated enum OCRSentenceSelector {
             return OCRSentenceSlice(lineID: span.line.id,
                                     range: (lower - span.range.lowerBound)..<(upper - span.range.lowerBound))
         }
+    }
+
+    /// Lines of the anchor's text block: same orientation, the same column, and joined by
+    /// ordinary line spacing. Measured on photographed pages, body text keeps its pitch
+    /// within ±25% while a figure title, a heading or labels below a figure sit 1.9× or
+    /// more away. Rect thickness is not compared: page curl and slant inflate it.
+    static func textBlock(around anchor: OCRSentenceSelectionLine, in lines: [OCRSentenceSelectionLine]) -> [OCRSentenceSelectionLine] {
+        func along(_ line: OCRSentenceSelectionLine) -> ClosedRange<CGFloat> {
+            line.isVertical ? line.rect.minY...line.rect.maxY : line.rect.minX...line.rect.maxX
+        }
+        func cross(_ line: OCRSentenceSelectionLine) -> CGFloat { line.isVertical ? line.rect.midX : line.rect.midY }
+        func length(_ line: OCRSentenceSelectionLine) -> CGFloat { line.isVertical ? line.rect.height : line.rect.width }
+        func median(_ values: [CGFloat]) -> CGFloat? { values.isEmpty ? nil : values.sorted()[values.count / 2] }
+        let anchorRange = along(anchor)
+        // Same column: most of the shorter line lies along the anchor's extent. This also
+        // keeps the facing page and side notes out.
+        let column = lines.filter { line in
+            guard line.isVertical == anchor.isVertical else { return false }
+            if line.id == anchor.id { return true }
+            let range = along(line)
+            let shared = min(range.upperBound, anchorRange.upperBound) - max(range.lowerBound, anchorRange.lowerBound)
+            return shared > 0 && shared >= min(length(line), length(anchor)) * 0.5
+        }.sorted { cross($0) < cross($1) }
+        guard let index = column.firstIndex(where: { $0.id == anchor.id }) else { return [anchor] }
+        // Typical pitch comes from full-width lines only: short labels and paragraph ends
+        // do not sit on the body's rhythm.
+        let longest = column.map(length).max() ?? 0
+        let long = column.filter { length($0) >= longest * 0.6 }
+        let pitches = zip(long, long.dropFirst()).map { cross($1) - cross($0) }
+        let thickness = median(column.map { $0.isVertical ? $0.rect.width : $0.rect.height }) ?? 0
+        // Without two body lines to measure, stay lenient rather than split a sentence.
+        let typical = median(pitches) ?? thickness * 2
+        let limit = typical * 1.5
+        var lower = index
+        var upper = index
+        while lower > 0, cross(column[lower]) - cross(column[lower - 1]) <= limit { lower -= 1 }
+        while upper < column.count - 1, cross(column[upper + 1]) - cross(column[upper]) <= limit { upper += 1 }
+        return Array(column[lower...upper])
     }
 
     private static func distance(to line: OCRSentenceSelectionLine, points: [CGPoint], neighbors: [OCRSentenceSelectionLine]) -> CGFloat? {
