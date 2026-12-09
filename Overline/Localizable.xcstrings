@@ -9000,6 +9000,38 @@
           }
         }
       }
+    },
+    "%lld곳 저장": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save %lld places"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lldか所を保存"
+          }
+        }
+      }
+    },
+    "다른 곳도 그어 더할 수 있어요 · 지우개는 하나씩 되돌려요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draw on other places to add them · The eraser undoes one at a time"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ほかの場所も引いて追加できます · 消しゴムで一つずつ戻せます"
+          }
+        }
+      }
     }
   },
   "version": "1.3"

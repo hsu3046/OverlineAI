@@ -1761,6 +1761,73 @@ final class CameraTextScanner {
         .assembledText()
     }
 
+    /// Separate highlights on one page: each is assembled on its own and they are joined in reading order
+    /// with an elision marker. Continuation trimming applies only where the text meets the page boundary.
+    func text(
+        forPassages passages: [Set<CameraRecognizedTextLine.ID>],
+        boundaryTrimming: OCRBoundaryTrimming = .all
+    ) -> String {
+        let nonEmpty = passages.filter { !$0.isEmpty }
+        guard nonEmpty.count > 1 else {
+            return text(for: nonEmpty.first ?? [], boundaryTrimming: boundaryTrimming)
+        }
+        func start(of ids: Set<CameraRecognizedTextLine.ID>) -> (Int, Int) {
+            selectedLines(for: ids).map { ($0.readingIndex, $0.selectionOffset) }.min { $0 < $1 } ?? (Int.max, 0)
+        }
+        let sorted = nonEmpty.map { ($0, start(of: $0)) }.sorted { $0.1 < $1.1 }.map(\.0)
+        // Strokes that pick up where the previous one stopped are one passage: no elision between them.
+        let ordered = OCRPassageContinuity.groups(sorted.map(passageSegments(for:)))
+            .map { $0.reduce(into: Set<CameraRecognizedTextLine.ID>()) { $0.formUnion(sorted[$1]) } }
+        guard ordered.count > 1 else {
+            return text(for: ordered.first ?? [], boundaryTrimming: boundaryTrimming)
+        }
+        return OCRElision.joined(ordered.enumerated().map { index, ids in
+            let trimming: OCRBoundaryTrimming
+            switch boundaryTrimming {
+            case .none: trimming = .none
+            case .leading: trimming = index == ordered.count - 1 ? .leading : .all
+            case .trailing: trimming = index == 0 ? .trailing : .all
+            case .all: trimming = .all
+            }
+            return text(for: ids, boundaryTrimming: trimming)
+        })
+    }
+
+    private func passageSegments(for ids: Set<CameraRecognizedTextLine.ID>) -> [OCRPassageSegment] {
+        selectedLines(for: ids).map { line in
+            guard line.isExactSelection,
+                  let sourceID = line.sourceLineID,
+                  let bounds = line.id.components(separatedBy: "|sentence:").last?.split(separator: "-"),
+                  bounds.count == 2, let lower = Int(bounds[0]), let upper = Int(bounds[1])
+            else {
+                return OCRPassageSegment(
+                    readingIndex: line.readingIndex, start: 0, end: line.text.count,
+                    startsLine: true, endsLine: true
+                )
+            }
+            // Without the whole line the edges are unknown: treat them as not touching (keeps the marker).
+            guard let source = lines.first(where: { $0.id == sourceID }) ?? selectedLineCache[sourceID] else {
+                return OCRPassageSegment(
+                    readingIndex: line.readingIndex, start: lower, end: upper,
+                    startsLine: false, endsLine: false
+                )
+            }
+            let characters = Array(source.text)
+            let isBlank: (ArraySlice<Character>) -> Bool = { $0.allSatisfy(\.isWhitespace) }
+            return OCRPassageSegment(
+                readingIndex: line.readingIndex, start: lower, end: upper,
+                startsLine: isBlank(characters[..<min(lower, characters.count)]),
+                endsLine: isBlank(characters[min(upper, characters.count)...])
+            )
+        }
+    }
+
+    /// Puts back the page's recognized lines when a cancelled read left none (same frozen photo).
+    func restoreRecognizedLinesIfEmpty(_ pageLines: [CameraRecognizedTextLine]) {
+        guard lines.isEmpty, !pageLines.isEmpty, frozenFrameImage != nil else { return }
+        lines = pageLines
+    }
+
     func averageConfidence(for selectedIDs: Set<CameraRecognizedTextLine.ID>) -> Float? {
         let confidences = selectedLines(for: selectedIDs)
             .map(\.confidence)

@@ -22,6 +22,8 @@ struct CaptureView: View {
     @Environment(\.selectAppTab) private var selectAppTab
     @State private var selectedLineIDs: Set<Int> = []
     @State private var selectedCameraLineIDs: Set<CameraRecognizedTextLine.ID> = []
+    /// Separate highlights saved together from one photo, in drawing order; empty for a single selection.
+    @State private var selectedCameraPassages: [Set<CameraRecognizedTextLine.ID>] = []
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var importedPhotoRevision = 0
     @State private var speechRecorder = SpeechMemoRecorder()
@@ -60,6 +62,7 @@ struct CaptureView: View {
                     CaptureStage(
                         selectedLineIDs: $selectedLineIDs,
                         selectedCameraLineIDs: $selectedCameraLineIDs,
+                        selectedCameraPassages: $selectedCameraPassages,
                         selectedPhotoItem: $selectedPhotoItem,
                         importedPhotoRevision: importedPhotoRevision,
                         cameraScanner: cameraScanner,
@@ -350,12 +353,17 @@ struct CaptureView: View {
     private func commitSelectionAsync() async {
         let continuationTargetID = continuationCaptureTargetID
         applyAmendIfNeeded(clearAfterSave: continuationTargetID == nil, showConfirmation: false)
+        // Passages only belong to this selection when they cover exactly its lines.
+        let passages = Set(selectedCameraPassages.flatMap { $0 }) == selectedCameraLineIDs
+            ? selectedCameraPassages
+            : [selectedCameraLineIDs]
+        selectedCameraPassages = []
         let liveText = cameraScanner.text(
-            for: selectedCameraLineIDs,
+            forPassages: passages,
             boundaryTrimming: continuationTargetID == nil ? .all : .trailing
         )
         let firstPageContinuationText = continuationTargetID == nil
-            ? cameraScanner.text(for: selectedCameraLineIDs, boundaryTrimming: .leading)
+            ? cameraScanner.text(forPassages: passages, boundaryTrimming: .leading)
             : ""
         let isLiveCapture = !liveText.isEmpty
         let selectedLineCount = isLiveCapture ? selectedCameraLineIDs.count : selectedLineIDs.count
@@ -1176,6 +1184,7 @@ private struct CaptureStage: View {
     @Environment(\.captureTutorial) private var tutorial
     @Binding var selectedLineIDs: Set<Int>
     @Binding var selectedCameraLineIDs: Set<CameraRecognizedTextLine.ID>
+    @Binding var selectedCameraPassages: [Set<CameraRecognizedTextLine.ID>]
     @Binding var selectedPhotoItem: PhotosPickerItem?
     let importedPhotoRevision: Int
     let cameraScanner: CameraTextScanner
@@ -1194,6 +1203,11 @@ private struct CaptureStage: View {
     @State private var pendingCameraDragRects: [CGRect] = []
     @State private var activeHighlighterPoints: [CGPoint] = []
     @State private var confirmedCameraLines: [CameraRecognizedTextLine] = []
+    /// Highlights drawn on a captured photo and not saved yet; the eraser takes them back newest first.
+    @State private var draftHighlights: [CameraDraftHighlight] = []
+    /// The page as read for the latest draft, for assembling and the page number when saving.
+    @State private var draftPageLines: [CameraRecognizedTextLine] = []
+    @State private var zoom = CaptureZoomTransform.identity
     @State private var isCaptureLocked = false
     @State private var pendingCameraCommit = false
     @State private var pendingCameraCommitTask: Task<Void, Never>?
@@ -1225,6 +1239,7 @@ private struct CaptureStage: View {
                     CameraPreview(router: cameraScanner.previewRouter, owner: "highlight")
                         .overlay(Color.black.opacity(0.12))
 
+                    ZStack {
                     if let frozenFrameImage = cameraScanner.frozenFrameImage {
                         Image(uiImage: frozenFrameImage)
                             .resizable()
@@ -1249,6 +1264,11 @@ private struct CaptureStage: View {
                         tone: selectedTone
                     )
 
+                    ConfirmedCameraHighlightOverlay(
+                        lines: draftHighlights.flatMap(\.lines),
+                        tone: selectedTone
+                    )
+
                     ForEach(pendingCameraGestures) { gesture in
                         LiveHighlighterStrokeOverlay(
                             points: gesture.points,
@@ -1260,6 +1280,10 @@ private struct CaptureStage: View {
                         points: activeHighlighterPoints,
                         tone: selectedTone
                     )
+                    }
+                    // Strokes and highlights live in unzoomed stage coordinates and move with the photo.
+                    .scaleEffect(zoom.scale)
+                    .offset(zoom.offset)
                 } else {
                     PaperPage()
                         .padding(.horizontal, 34)
@@ -1283,40 +1307,27 @@ private struct CaptureStage: View {
                 }
 
                 if !isCaptureLocked {
-                    Rectangle()
-                        .fill(.clear)
-                        .contentShape(Rectangle())
-                        .highPriorityGesture(
-                            DragGesture(minimumDistance: 6)
-                                .onChanged { value in
-                                    if previousDragLocation == nil, !isAutoRecognitionEnabled, !pendingCameraGestures.isEmpty {
-                                        cancelPendingCameraMiss()
-                                        cancelDelayedCameraRecognition()
-                                        pendingCameraCommit = false
-                                        recognitionStartedStrokeID = nil
-                                        cameraScanner.stopSwipeRecognition()
-                                    }
-                                    selectLine(
-                                        from: previousDragLocation ?? value.startLocation,
-                                        to: value.location,
-                                        in: proxy.size
-                                    )
-                                    previousDragLocation = value.location
-                                }
-                                .onEnded { _ in
-                                    let shouldFinishSelection = !ignoresCurrentCameraDrag
-                                    previousDragLocation = nil
-                                    cameraGestureStartLocation = nil
-                                    ignoresCurrentCameraDrag = false
-
-                                    if shouldFinishSelection {
-                                        finishLineSelection(in: proxy.size)
-                                    } else {
-                                        onHighlighterGestureActiveChanged(false)
-                                        scheduleSelectedCameraRecognition(in: proxy.size)
-                                    }
-                                }
-                        )
+                    CaptureTouchSurface(
+                        canZoom: primaryCaptureMode == .frozen && cameraScanner.frozenFrameImage != nil,
+                        zoom: zoom,
+                        onDrawChanged: { start, location in
+                            handleDrawChanged(
+                                start: zoom.contentPoint(fromScreen: start, in: proxy.size),
+                                location: zoom.contentPoint(fromScreen: location, in: proxy.size),
+                                in: proxy.size
+                            )
+                        },
+                        onDrawEnded: {
+                            handleDrawEnded(in: proxy.size)
+                        },
+                        onDrawCancelled: {
+                            discardActiveStroke(in: proxy.size)
+                        },
+                        onZoomChanged: { zoom = $0 },
+                        onZoomReset: {
+                            withAnimation(.smooth(duration: 0.22)) { zoom = .identity }
+                        }
+                    )
                 }
 
                 if !isCaptureLocked {
@@ -1403,7 +1414,15 @@ private struct CaptureStage: View {
                 setCameraFeedbackPhase(.idle)
                 startReaderMarkDetectionIfEnabled()
             }
+            .onChange(of: primaryCaptureMode) { _, mode in
+                if mode != .frozen { zoom = .identity }
+            }
+            .onChange(of: isCaptureLocked) { _, isLocked in
+                // A saved page is shown whole; the zoom gestures are gone until the next capture.
+                if isLocked { withAnimation(.smooth(duration: 0.24)) { zoom = .identity } }
+            }
             .onChange(of: importedPhotoRevision) { _, _ in
+                zoom = .identity
                 tutorial?.advance(from: .capture, to: .selection)
                 resetLockedCameraCapture()
                 previousDragLocation = nil
@@ -1487,6 +1506,7 @@ private struct CaptureStage: View {
             activeHighlighterPoints.removeAll()
             pendingCameraGestures.removeAll()
             confirmedCameraLines.removeAll()
+            draftHighlights.removeAll()
             isCaptureLocked = false
             cameraScanner.clearFrozenFrame()
             pendingCameraCommit = false
@@ -1508,6 +1528,7 @@ private struct CaptureStage: View {
     private var primaryCaptureAction: CameraPrimaryCaptureAction {
         guard primaryCaptureMode != .live else { return .capture }
         if !pendingCameraGestures.isEmpty { return .selectedText }
+        if !draftHighlights.isEmpty { return .drawnHighlights(draftHighlights.count) }
         return showsReaderMarkSuggestion ? .markedText : .wholePage
     }
 
@@ -1516,6 +1537,7 @@ private struct CaptureStage: View {
         cameraScanner.readerMarkSuggestion != nil &&
             primaryCaptureMode == .frozen &&
             !isCaptureLocked &&
+            draftHighlights.isEmpty &&
             pendingCameraGestures.isEmpty &&
             activeHighlighterPoints.isEmpty &&
             !pendingCameraCommit &&
@@ -1559,6 +1581,8 @@ private struct CaptureStage: View {
             beginWholePageRecognition()
         case .markedText:
             saveReaderMarkSuggestion()
+        case .drawnHighlights:
+            saveDraftHighlights()
         case .selectedText:
             break
         }
@@ -1577,6 +1601,7 @@ private struct CaptureStage: View {
         activeHighlighterPoints.removeAll()
         selectedCameraLineIDs.removeAll()
         confirmedCameraLines.removeAll()
+        draftHighlights.removeAll()
         pendingCameraStrokeID = nil
         recognitionStartedStrokeID = nil
         pendingCameraSelectionMode = nil
@@ -1654,6 +1679,54 @@ private struct CaptureStage: View {
             setCameraFeedbackPhase(.idle)
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             onMiss()
+        }
+    }
+
+    private func handleDrawChanged(start: CGPoint, location: CGPoint, in size: CGSize) {
+        if previousDragLocation == nil, !isAutoRecognitionEnabled, !pendingCameraGestures.isEmpty {
+            cancelPendingCameraMiss()
+            cancelDelayedCameraRecognition()
+            pendingCameraCommit = false
+            recognitionStartedStrokeID = nil
+            cameraScanner.stopSwipeRecognition()
+        }
+        selectLine(from: previousDragLocation ?? start, to: location, in: size)
+        previousDragLocation = location
+    }
+
+    private func handleDrawEnded(in size: CGSize) {
+        let shouldFinishSelection = !ignoresCurrentCameraDrag
+        previousDragLocation = nil
+        cameraGestureStartLocation = nil
+        ignoresCurrentCameraDrag = false
+
+        if shouldFinishSelection {
+            finishLineSelection(in: size)
+        } else {
+            onHighlighterGestureActiveChanged(false)
+            scheduleSelectedCameraRecognition(in: size)
+        }
+    }
+
+    /// A second finger turned the touch into a zoom: drop the stroke it interrupted, keep queued ones.
+    private func discardActiveStroke(in size: CGSize) {
+        previousDragLocation = nil
+        cameraGestureStartLocation = nil
+        ignoresCurrentCameraDrag = false
+        guard !activeHighlighterPoints.isEmpty || !pendingCameraDragRects.isEmpty else { return }
+        activeHighlighterPoints.removeAll()
+        pendingCameraDragRects.removeAll()
+        onHighlighterGestureActiveChanged(false)
+        if !isAutoRecognitionEnabled, !pendingCameraGestures.isEmpty {
+            pendingCameraCommit = true
+            pendingCameraStrokeID = pendingCameraGestures.last?.id
+            setCameraFeedbackPhase(.manualReady)
+            scheduleSelectedCameraRecognition(in: size)
+        } else {
+            if primaryCaptureMode == .live {
+                cameraScanner.clearFrozenFrame()
+            }
+            setCameraFeedbackPhase(.idle)
         }
     }
 
@@ -1788,12 +1861,14 @@ private struct CaptureStage: View {
         var selectedIDs = Set<CameraRecognizedTextLine.ID>()
         var candidateCount = 0
         var debugCandidateSummaries: [String] = []
+        var gestureSelections: [(id: Int, selectedIDs: Set<CameraRecognizedTextLine.ID>)] = []
 
         for gesture in gestures {
             let result = cameraSelectionResult(for: gesture, pageLines: pageLines, in: size)
             // Multiple deliberate strokes are one pending selection: do not save only
             // the resolved subset when another stroke is ambiguous.
             guard !result.selectedIDs.isEmpty else { return }
+            gestureSelections.append((gesture.id, result.selectedIDs))
             selectedIDs.formUnion(result.selectedIDs)
             candidateCount += result.candidateCount
             debugCandidateSummaries.append(result.debugSummary)
@@ -1804,6 +1879,20 @@ private struct CaptureStage: View {
         captureMetricsLogger.info(
             "camera_ar_resolve stroke_id=\(pendingCameraStrokeID ?? -1, privacy: .public) mode=\(modeSummary, privacy: .public) update_count=\(cameraScanner.recognitionUpdateCount, privacy: .public) ocr_line_count=\(pageLines.count, privacy: .public) candidate_count=\(candidateCount, privacy: .public) selected_count=\(selectedIDs.count, privacy: .public) gesture_bounds=\(debugRectDescription(boundingRect(for: gestures.flatMap(\.points))), privacy: .public) ocr=\(debugLineGeometrySummary(pageLines, in: size), privacy: .public) candidates=\(debugCandidateSummaries.joined(separator: "|"), privacy: .public) selected=\(debugLineGeometrySummary(selectedLines, in: size), privacy: .public)"
         )
+
+        // On a captured photo each stroke becomes a draft highlight: the reader may add more
+        // anywhere on the page or take some back before saving them together.
+        if !isAutoRecognitionEnabled, !selectedIDs.isEmpty {
+            cameraScanner.cacheSelectedLines(for: selectedIDs)
+            for selection in gestureSelections {
+                let snapshots = cameraScanner.selectedLineSnapshots(for: selection.selectedIDs)
+                guard !snapshots.isEmpty else { continue }
+                draftHighlights.append(CameraDraftHighlight(id: selection.id, lines: snapshots))
+            }
+            draftPageLines = pageLines
+            finishDraftHighlight()
+            return
+        }
 
         if !selectedIDs.isEmpty {
             cameraScanner.cacheSelectedLines(for: selectedIDs)
@@ -1902,6 +1991,44 @@ private struct CaptureStage: View {
         }
     }
 
+    /// Ends the work for strokes that became draft highlights, leaving the page open for more.
+    private func finishDraftHighlight() {
+        cancelPendingCameraMiss()
+        cancelDelayedCameraRecognition()
+        clearPendingCameraStrokes()
+        cameraScanner.stopSwipeRecognition(clearResults: false)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func clearPendingCameraStrokes() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            activeHighlighterPoints.removeAll()
+            pendingCameraGestures.removeAll()
+        }
+        pendingCameraDragRects.removeAll()
+        pendingCameraCommit = false
+        pendingCameraStrokeID = nil
+        recognitionStartedStrokeID = nil
+        pendingCameraSelectionMode = nil
+        selectedCameraLineIDs.removeAll()
+        setCameraFeedbackPhase(.idle)
+    }
+
+    /// Saves every draft highlight as one piece: separate places are joined with an elision marker.
+    private func saveDraftHighlights() {
+        guard !draftHighlights.isEmpty, pendingCameraGestures.isEmpty, activeHighlighterPoints.isEmpty else { return }
+        let passages = draftHighlights.map(\.lines)
+        let lines = passages.flatMap { $0 }
+        // Each new stroke reads the page again and clears the scanner's cache; drafts keep their own copies.
+        cameraScanner.restoreRecognizedLinesIfEmpty(draftPageLines)
+        cameraScanner.cacheSelectedFragments(lines)
+        selectedCameraPassages = passages.map { Set($0.map(\.id)) }
+        selectedCameraLineIDs = Set(lines.map(\.id))
+        captureMetricsLogger.info("camera_drafts_saved count=\(passages.count, privacy: .public)")
+        commitPendingCameraSelection()
+        draftHighlights.removeAll()
+    }
+
     private func commitPendingCameraSelection() {
         guard pendingCameraCommitTask == nil else { return }
 
@@ -1947,13 +2074,29 @@ private struct CaptureStage: View {
     }
 
     private var canEraseCameraSelection: Bool {
-        showsReaderMarkSuggestion || !confirmedCameraLines.isEmpty || !pendingCameraGestures.isEmpty ||
+        showsReaderMarkSuggestion || !confirmedCameraLines.isEmpty || !draftHighlights.isEmpty || !pendingCameraGestures.isEmpty ||
             !activeHighlighterPoints.isEmpty || !selectedCameraLineIDs.isEmpty ||
             pendingCameraCommit || isWholePageRecognitionPending || pendingCameraCommitTask != nil
     }
 
     private func eraseCameraSelection() {
         guard canEraseCameraSelection else { return }
+        // With draft highlights the eraser works like undo: a stroke still being read, then the newest highlight.
+        if !isCaptureLocked, !draftHighlights.isEmpty, pendingCameraCommitTask == nil {
+            if hasPendingCameraGesturePoints || pendingCameraCommit {
+                cancelPendingCameraMiss()
+                cancelDelayedCameraRecognition()
+                cameraScanner.stopSwipeRecognition(clearResults: false)
+                onHighlighterGestureActiveChanged(false)
+                clearPendingCameraStrokes()
+            } else {
+                _ = withAnimation(.easeOut(duration: 0.14)) {
+                    draftHighlights.removeLast()
+                }
+            }
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+            return
+        }
         // Keep the photographed page and persisted highlights; cancel only screen selection work.
         let hasFrozenFrame = cameraScanner.frozenFrameImage != nil
         cameraScanner.dismissReaderMarkSuggestion()
@@ -1982,7 +2125,9 @@ private struct CaptureStage: View {
         activeHighlighterPoints.removeAll()
         pendingCameraGestures.removeAll()
         confirmedCameraLines.removeAll()
+        draftHighlights.removeAll()
         selectedCameraLineIDs.removeAll()
+        selectedCameraPassages = []
         pendingCameraCommit = false
         pendingCameraStrokeID = nil
         recognitionStartedStrokeID = nil
@@ -2067,6 +2212,7 @@ private struct CaptureStage: View {
         pendingCameraDragRects.removeAll()
         pendingCameraGestures.removeAll()
         activeHighlighterPoints.removeAll()
+        draftHighlights.removeAll()
         selectedCameraLineIDs.removeAll()
         pendingCameraStrokeID = nil
         recognitionStartedStrokeID = nil
@@ -3006,6 +3152,11 @@ private struct CameraGestureSelectionResult {
     let debugSummary: String
 }
 
+private struct CameraDraftHighlight: Identifiable {
+    let id: Int
+    let lines: [CameraRecognizedTextLine]
+}
+
 private struct PendingCameraGesture: Identifiable {
     let id: Int
     let points: [CGPoint]
@@ -3023,6 +3174,7 @@ private enum CameraPrimaryCaptureAction: Equatable {
     case capture
     case wholePage
     case markedText
+    case drawnHighlights(Int)
     case selectedText
 
     var title: String {
@@ -3030,6 +3182,7 @@ private enum CameraPrimaryCaptureAction: Equatable {
         case .capture: String(localized: LocalizedStringResource("글 캡처", locale: AppLocale.uiLocale))
         case .wholePage: String(localized: LocalizedStringResource("모든 글 저장", locale: AppLocale.uiLocale))
         case .markedText: String(localized: LocalizedStringResource("표시한 글 저장", locale: AppLocale.uiLocale))
+        case .drawnHighlights(let count): String(localized: LocalizedStringResource("\(count)곳 저장", locale: AppLocale.uiLocale))
         case .selectedText: String(localized: LocalizedStringResource("자동 저장", locale: AppLocale.uiLocale))
         }
     }
@@ -3039,6 +3192,7 @@ private enum CameraPrimaryCaptureAction: Equatable {
         case .capture: "camera.fill"
         case .wholePage: "doc.text.magnifyingglass"
         case .markedText: "highlighter"
+        case .drawnHighlights: "square.and.arrow.down"
         case .selectedText: "checkmark"
         }
     }
@@ -3064,6 +3218,8 @@ private struct CameraPrimaryCaptureControls: View {
                 Group {
                     if action == .markedText {
                         Text("이미 표시한 \(markedPassageCount)곳을 찾았어요 · 직접 그으면 바뀌어요")
+                    } else if case .drawnHighlights = action {
+                        Text("다른 곳도 그어 더할 수 있어요 · 지우개는 하나씩 되돌려요")
                     } else {
                         Text("밑줄이나 네모를 그려서 원하는 문장을 선택")
                     }
