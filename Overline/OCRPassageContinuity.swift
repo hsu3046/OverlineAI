@@ -20,6 +20,23 @@ nonisolated struct OCRPassageSegment: Equatable {
     let endsLine: Bool
 }
 
+extension OCRPassageSegment {
+    /// The highlighted range `lower..<upper` of `lineText`, widened over the whitespace on either side.
+    /// Sentence ranges are trimmed, so two sentences highlighted one after the other leave the space
+    /// between them uncovered; that space is not skipped text.
+    init(readingIndex: Int, lower: Int, upper: Int, in lineText: String) {
+        let characters = Array(lineText)
+        var start = min(max(lower, 0), characters.count)
+        var end = min(max(upper, start), characters.count)
+        while start > 0, characters[start - 1].isWhitespace { start -= 1 }
+        while end < characters.count, characters[end].isWhitespace { end += 1 }
+        self.init(
+            readingIndex: readingIndex, start: start, end: end,
+            startsLine: start == 0, endsLine: end == characters.count
+        )
+    }
+}
+
 nonisolated enum OCRPassageContinuity {
     /// Whether `next` continues `previous` with nothing skipped between them.
     static func continues(_ previous: [OCRPassageSegment], _ next: [OCRPassageSegment]) -> Bool {

@@ -31,6 +31,17 @@ struct ContinuityTests {
         require(OCRPassageContinuity.continues([part(5, 0, 8, starts: true, ends: false)], [part(5, 8, 20, starts: false, ends: true)]), "adjacent sentences should continue")
         require(!OCRPassageContinuity.continues([part(5, 0, 8, starts: true, ends: false)], [part(5, 12, 20, starts: false, ends: true)]), "same-line gap must not continue")
 
+        // Two trimmed sentences of one line highlighted separately: the space between is not skipped text.
+        let line = "Hello. World. Again."
+        let hello = OCRPassageSegment(readingIndex: 5, lower: 0, upper: 6, in: line)
+        let world = OCRPassageSegment(readingIndex: 5, lower: 7, upper: 13, in: line)
+        let again = OCRPassageSegment(readingIndex: 5, lower: 14, upper: 20, in: line)
+        require(OCRPassageContinuity.continues([hello], [world]), "space between sentences must not elide")
+        require(!OCRPassageContinuity.continues([hello], [again]), "a skipped sentence must still elide")
+        require(hello.startsLine && !hello.endsLine && again.endsLine, "line edges from whitespace")
+        let padded = OCRPassageSegment(readingIndex: 6, lower: 2, upper: 9, in: "  Indent.   ")
+        require(padded.startsLine && padded.endsLine, "only whitespace around counts as the whole line")
+
         // Overlap (drawn twice over the same text) is one passage.
         require(OCRPassageContinuity.continues([whole(5), whole(6)], [whole(6)]), "overlap should continue")
 

@@ -1812,13 +1812,7 @@ final class CameraTextScanner {
                     startsLine: false, endsLine: false
                 )
             }
-            let characters = Array(source.text)
-            let isBlank: (ArraySlice<Character>) -> Bool = { $0.allSatisfy(\.isWhitespace) }
-            return OCRPassageSegment(
-                readingIndex: line.readingIndex, start: lower, end: upper,
-                startsLine: isBlank(characters[..<min(lower, characters.count)]),
-                endsLine: isBlank(characters[min(upper, characters.count)...])
-            )
+            return OCRPassageSegment(readingIndex: line.readingIndex, lower: lower, upper: upper, in: source.text)
         }
     }
 
