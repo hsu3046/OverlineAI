@@ -443,17 +443,119 @@ enum OCRPageMarginMetadataFilter {
         referenceLines: [CameraRecognizedTextLine]? = nil,
         pageBoundingBox: CGRect? = nil
     ) -> [CameraRecognizedTextLine] {
-        let referenceBox = pageBoundingBox ?? boundingBox(for: referenceLines ?? lines)
-        return lines.filter { line in
-            guard let referenceBox, referenceBox.height > 0.001 else { return true }
-            let relativeY = (line.boundingBox.midY - referenceBox.minY) / referenceBox.height
-            let edgeDistance = min(abs(relativeY), abs(1 - relativeY))
-            guard edgeDistance <= 0.14 else { return true }
-            return !PageReferenceInference.isDedicatedPageReferenceLine(
-                PageReferenceLine(text: line.text, boundingBox: line.boundingBox),
-                pageBoundingBox: referenceBox
-            )
+        let contextLines = referenceLines ?? lines
+        guard
+            let referenceBox = pageBoundingBox ?? boundingBox(for: contextLines),
+            referenceBox.height > 0.001
+        else { return lines }
+        let context = MarginContext(lines: contextLines, referenceBox: referenceBox)
+        return lines.filter { !isMarginLine($0, context: context) }
+    }
+
+    /// What the page around a line looks like: where its page numbers sit and how far apart body lines are.
+    private struct MarginContext {
+        let referenceBox: CGRect
+        let lines: [CameraRecognizedTextLine]
+        let pageNumberLines: [CameraRecognizedTextLine]
+        /// Median blank space between a horizontal line and the next one below it.
+        let typicalGap: CGFloat?
+        /// Width of a full body line.
+        let typicalWidth: CGFloat?
+
+        init(lines: [CameraRecognizedTextLine], referenceBox: CGRect) {
+            self.referenceBox = referenceBox
+            self.lines = lines
+            pageNumberLines = lines.filter { line in
+                OCRPageMarginMetadataFilter.edgeDistance(of: line, in: referenceBox) <= OCRPageMarginMetadataFilter.edgeBand
+                    && PageReferenceInference.isDedicatedPageReferenceLine(
+                        PageReferenceLine(text: line.text, boundingBox: line.boundingBox), pageBoundingBox: referenceBox
+                    )
+            }
+            let horizontal = lines.filter { !$0.isVertical }
+            let gaps = horizontal.compactMap { line in
+                horizontal
+                    .filter { $0.boundingBox.maxY <= line.boundingBox.midY && OCRPageMarginMetadataFilter.sharesColumn($0, line) }
+                    .map { max(line.boundingBox.minY - $0.boundingBox.maxY, 0) }
+                    .min()
+            }
+            // Too few lines to tell line spacing from a margin gap: the gap rule stays off.
+            typicalGap = gaps.count >= 4 ? OCRPageMarginMetadataFilter.median(gaps) : nil
+            // Body lines are the long ones; a photo can hold more short scraps of the facing page
+            // than body lines, so the median width would describe the scraps instead.
+            typicalWidth = horizontal.count >= 4
+                ? OCRPageMarginMetadataFilter.quantile(horizontal.map(\.boundingBox.width), 0.9)
+                : nil
         }
+    }
+
+    private static let edgeBand: CGFloat = 0.14
+
+    /// Running heads and feet: the page number, and the section or book title printed beside it or alone
+    /// in the margin. Lines that end a sentence are body text wherever they sit.
+    private static func isMarginLine(_ line: CameraRecognizedTextLine, context: MarginContext) -> Bool {
+        guard edgeDistance(of: line, in: context.referenceBox) <= edgeBand else { return false }
+        let referenceLine = PageReferenceLine(text: line.text, boundingBox: line.boundingBox)
+        if PageReferenceInference.isDedicatedPageReferenceLine(referenceLine, pageBoundingBox: context.referenceBox) {
+            return true
+        }
+        // Vertical writing keeps its own margins; only the bare page number rule above applies.
+        guard !line.isVertical, !endsSentence(line.text) else { return false }
+        if isDetachedFromBody(line, context: context) {
+            return true
+        }
+        // Next to the body a title is told apart by being shorter than a body line.
+        let isShort = context.typicalWidth.map { line.boundingBox.width <= $0 * 0.7 } ?? false
+        guard isShort else { return false }
+        // "42 마음의 구조", "마음의 구조 42"
+        if PageReferenceInference.inferredPageReference(from: [referenceLine], pageBoundingBox: context.referenceBox) != nil {
+            return true
+        }
+        // A title printed on the page number's row but read as its own line.
+        return context.pageNumberLines.contains { $0.id != line.id && sharesRow($0, line) }
+    }
+
+    /// The line sits in the margin, set apart from the body by more blank space than line spacing.
+    private static func isDetachedFromBody(_ line: CameraRecognizedTextLine, context: MarginContext) -> Bool {
+        guard let typicalGap = context.typicalGap else { return false }
+        let isTopEdge = (line.boundingBox.midY - context.referenceBox.minY) / context.referenceBox.height > 0.5
+        let inward = context.lines.filter { other in
+            other.id != line.id && !other.isVertical && sharesColumn(other, line)
+                && (isTopEdge ? other.boundingBox.maxY <= line.boundingBox.midY : other.boundingBox.minY >= line.boundingBox.midY)
+        }
+        let gaps = inward.map { other in
+            max(isTopEdge ? line.boundingBox.minY - other.boundingBox.maxY : other.boundingBox.minY - line.boundingBox.maxY, 0)
+        }
+        guard let nearestGap = gaps.min() else { return false }
+        return nearestGap >= max(typicalGap * 2.5, line.boundingBox.height * 1.2)
+    }
+
+    private static func edgeDistance(of line: CameraRecognizedTextLine, in referenceBox: CGRect) -> CGFloat {
+        let relativeY = (line.boundingBox.midY - referenceBox.minY) / referenceBox.height
+        return min(abs(relativeY), abs(1 - relativeY))
+    }
+
+    private static func sharesColumn(_ lhs: CameraRecognizedTextLine, _ rhs: CameraRecognizedTextLine) -> Bool {
+        min(lhs.boundingBox.maxX, rhs.boundingBox.maxX) > max(lhs.boundingBox.minX, rhs.boundingBox.minX)
+    }
+
+    private static func sharesRow(_ lhs: CameraRecognizedTextLine, _ rhs: CameraRecognizedTextLine) -> Bool {
+        let shared = min(lhs.boundingBox.maxY, rhs.boundingBox.maxY) - max(lhs.boundingBox.minY, rhs.boundingBox.minY)
+        return shared >= min(lhs.boundingBox.height, rhs.boundingBox.height) * 0.5
+    }
+
+    private static func endsSentence(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"”’'」』)"))
+        return trimmed.last.map { ".!?。！？".contains($0) } ?? false
+    }
+
+    private static func median(_ values: [CGFloat]) -> CGFloat {
+        quantile(values, 0.5)
+    }
+
+    private static func quantile(_ values: [CGFloat], _ fraction: CGFloat) -> CGFloat {
+        let sorted = values.sorted()
+        return sorted[min(Int(CGFloat(sorted.count - 1) * fraction), sorted.count - 1)]
     }
 
     private static func boundingBox(for lines: [CameraRecognizedTextLine]) -> CGRect? {
@@ -524,6 +626,16 @@ struct OCRTextAssembler {
             )
         }
         if boundaryTrimming != .none {
+            // A box selects whole lines, so a sentence that runs past them is a neighbour the box
+            // cut through, not the passage: keep only sentences lying wholly inside the selection.
+            // When none does (part of one long sentence), the cut sentence is all there is to keep.
+            let documentCharacters = Array(document.text)
+            let wholeSpans = includedSpans.filter {
+                unselectedCharacterCount(in: $0, selectedRanges: selectedRanges, characters: documentCharacters) == 0
+            }
+            if !wholeSpans.isEmpty {
+                includedSpans = wholeSpans
+            }
             includedSpans = trimmingBoundaryFragments(includedSpans, documentText: document.text)
         }
 
@@ -740,6 +852,19 @@ struct OCRTextAssembler {
             index += 1
         }
         return index
+    }
+
+    /// Characters of the sentence that come from lines outside the selection. Line separators are
+    /// whitespace and never count, so a sentence spread over selected lines scores 0.
+    private func unselectedCharacterCount(
+        in sentence: SentenceSpan,
+        selectedRanges: [Range<Int>],
+        characters: [Character]
+    ) -> Int {
+        (sentence.start..<min(sentence.end, characters.count)).reduce(0) { count, index in
+            guard !characters[index].isWhitespace else { return count }
+            return selectedRanges.contains { $0.contains(index) } ? count : count + 1
+        }
     }
 
     private func overlapLength(of range: Range<Int>, with selectedRanges: [Range<Int>]) -> Int {
