@@ -500,10 +500,9 @@ enum OCRPageMarginMetadataFilter {
         }
         // Vertical writing keeps its own margins; only the bare page number rule above applies.
         guard !line.isVertical, !endsSentence(line.text) else { return false }
-        if isDetachedFromBody(line, context: context) {
-            return true
-        }
-        // Next to the body a title is told apart by being shorter than a body line.
+        // Running heads are shorter than a body line. Each rule below has a body-line lookalike
+        // (a paragraph gap above a line running on to the next page, a line ending in a number),
+        // so a line as wide as the body is never margin text.
         let isShort = context.typicalWidth.map { line.boundingBox.width <= $0 * 0.7 } ?? false
         guard isShort else { return false }
         // "42 마음의 구조", "마음의 구조 42"
@@ -511,7 +510,10 @@ enum OCRPageMarginMetadataFilter {
             return true
         }
         // A title printed on the page number's row but read as its own line.
-        return context.pageNumberLines.contains { $0.id != line.id && sharesRow($0, line) }
+        if context.pageNumberLines.contains(where: { $0.id != line.id && sharesRow($0, line) }) {
+            return true
+        }
+        return isDetachedFromBody(line, context: context)
     }
 
     /// The line sits in the margin, set apart from the body by more blank space than line spacing.

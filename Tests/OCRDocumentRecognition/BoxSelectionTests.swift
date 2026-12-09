@@ -71,6 +71,9 @@ enum BoxSelectionTests {
                            "short line close to the body dropped without a page number")
         try Runner.require(keptLow([margin("w", "본문처럼 긴 줄이 쪽 번호로 끝나면 42", y: 0.08, x: 0.1, width: 0.8)]) == ["본문처럼 긴 줄이 쪽 번호로 끝나면 42"],
                            "full-width body line dropped for a trailing number")
+        // A paragraph starting after a blank line at the page foot and running on to the next page.
+        try Runner.require(keptLow([margin("p", "새 문단의 첫 줄이 다음 쪽으로 이어지고", y: -0.01, x: 0.1, width: 0.8)]) == ["새 문단의 첫 줄이 다음 쪽으로 이어지고"],
+                           "full-width line after a paragraph gap dropped as a running foot")
         // The running head no longer merges into the first sentence when the box starts at the page top.
         let headed = [margin("h", "42 마음의 구조", y: 0.93, x: 0.1, width: 0.3)] + body
         let headedBody = OCRPageMarginMetadataFilter.bodyLines(from: headed, referenceLines: headed, pageBoundingBox: pageBox)
