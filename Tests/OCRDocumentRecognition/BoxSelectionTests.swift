@@ -82,5 +82,22 @@ enum BoxSelectionTests {
         let topBox = OCRTextAssembler(pageLines: headedBody, selectedLines: selection, boundaryTrimming: .all).assembledText()
         try Runner.require(!topBox.contains("마음의 구조"), "running head merged into the first sentence: \(topBox)")
         print("PASS running heads: page number lines, titles beside or apart from them, body at the edge kept")
+
+        // A photo of one page that catches the facing page's edge: its cut number must not win.
+        func ref(_ text: String, x: CGFloat, y: CGFloat, width: CGFloat) -> PageReferenceLine {
+            PageReferenceLine(text: text, boundingBox: CGRect(x: x, y: y, width: width, height: 0.017))
+        }
+        let pageBody = (0..<8).map { ref("본문 줄이 이어진다", x: 0.19, y: 0.85 - CGFloat($0) * 0.1, width: 0.6) }
+        let facing = (0..<4).map { ref("옆쪽", x: 0.86, y: 0.85 - CGFloat($0) * 0.1, width: 0.14) }
+        let photo = pageBody + facing + [ref("072", x: 0.23, y: 0.07, width: 0.04), ref("2", x: 0.98, y: 0.07, width: 0.02)]
+        let inferred = PageReferenceInference.inferredPageReference(from: photo)
+        try Runner.require(inferred == "p.72", "facing page's cut number chosen over the page's own: \(inferred ?? "nil")")
+        // Only the facing page's number visible: no number beats a wrong one.
+        let onlyFacing = pageBody + facing + [ref("25", x: 0.96, y: 0.07, width: 0.03)]
+        try Runner.require(PageReferenceInference.inferredPageReference(from: onlyFacing) == nil, "facing page's number saved as this page's")
+        // A number beside the body column (outer margin) is still this page's.
+        let margin = pageBody + [ref("73", x: 0.81, y: 0.07, width: 0.03)]
+        try Runner.require(PageReferenceInference.inferredPageReference(from: margin) == "p.73", "page number beside the body column dropped")
+        print("PASS page reference: facing page numbers ignored, own number beside the body kept")
     }
 }

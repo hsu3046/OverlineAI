@@ -1439,7 +1439,15 @@ enum PageReferenceInference {
         pageBoundingBox: CGRect? = nil
     ) -> String? {
         let referenceBox = pageBoundingBox ?? inferredTextBlockBoundingBox(from: lines)
+        // A photo of one page often catches the edge of the facing page, and with it that page's number
+        // (or a cut piece of it). The page's own number sits over or beside its body text, not across the gutter.
+        let column = bodyColumn(from: lines)
         return lines
+            .filter { line in
+                guard let column else { return true }
+                let padding = column.width * 0.12
+                return line.boundingBox.midX >= column.minX - padding && line.boundingBox.midX <= column.maxX + padding
+            }
             .compactMap { candidate(from: $0, referenceBox: referenceBox) }
             .sorted { $0.score < $1.score }
             .first?
@@ -1538,6 +1546,30 @@ enum PageReferenceInference {
         }
 
         return nil
+    }
+
+    /// The horizontal span of the page's main text: body-width lines grouped by overlapping x-ranges,
+    /// keeping the group with the most lines. Nil when too few lines to tell.
+    nonisolated private static func bodyColumn(from lines: [PageReferenceLine]) -> (minX: CGFloat, maxX: CGFloat, width: CGFloat)? {
+        let widths = lines.map(\.boundingBox.width).sorted()
+        guard widths.count >= 3 else { return nil }
+        let typicalWidth = widths[min(widths.count - 1, Int((CGFloat(widths.count - 1) * 0.9).rounded()))]
+        let bodyBoxes = lines
+            .map(\.boundingBox)
+            .filter { $0.width >= typicalWidth * 0.5 && $0.height <= 0.12 }
+            .sorted { $0.minX < $1.minX }
+        guard bodyBoxes.count >= 3 else { return nil }
+
+        var groups: [(minX: CGFloat, maxX: CGFloat, count: Int)] = []
+        for box in bodyBoxes {
+            if let last = groups.last, box.minX <= last.maxX {
+                groups[groups.count - 1] = (last.minX, max(last.maxX, box.maxX), last.count + 1)
+            } else {
+                groups.append((box.minX, box.maxX, 1))
+            }
+        }
+        guard let main = groups.max(by: { $0.count < $1.count }) else { return nil }
+        return (main.minX, main.maxX, main.maxX - main.minX)
     }
 
     nonisolated private static func inferredTextBlockBoundingBox(from lines: [PageReferenceLine]) -> CGRect? {

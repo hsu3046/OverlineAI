@@ -9000,6 +9000,22 @@
           }
         }
       }
+    },
+    "%lld곳 저장": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save %lld places"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lldか所を保存"
+          }
+        }
+      }
     }
   },
   "version": "1.3"
