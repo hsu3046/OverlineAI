@@ -15,6 +15,7 @@ struct Runner {
 
     static func main() async throws {
         try SentenceTests.run()
+        try BoxSelectionTests.run()
         guard #available(macOS 26.0, *) else {
             throw TestFailure.assertion("Requires macOS 26 or newer")
         }
