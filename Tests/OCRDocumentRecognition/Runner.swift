@@ -113,6 +113,44 @@ struct Runner {
         try require(!OCRHighlighterGesture.isValidLine(bounds: CGRect(x: 0, y: 0, width: 2, height: 30), pathLength: 31), "short stroke accepted")
         print("PASS four-direction stroke start/finish, jitter and short-stroke rejection")
 
+        // Boxes are judged on the ink (centre line + pen) and by going round, not by aspect ratio.
+        func trace(_ corners: [CGPoint]) -> [CGPoint] {
+            var points: [CGPoint] = []
+            for (a, b) in zip(corners, corners.dropFirst()) {
+                let steps = max(Int(hypot(b.x - a.x, b.y - a.y) / 3), 1)
+                for step in 0..<steps {
+                    let t = CGFloat(step) / CGFloat(steps)
+                    points.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                }
+            }
+            return points + [corners.last!]
+        }
+        func box(_ rect: CGRect) -> [CGPoint] {
+            trace([CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                   CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY),
+                   CGPoint(x: rect.minX, y: rect.minY)])
+        }
+        // A tight box round one line: centre lines 20pt apart, much wider than tall (the reported bug).
+        try require(OCRHighlighterGesture.isRegion(points: box(CGRect(x: 40, y: 200, width: 280, height: 20))), "tight one-line box read as underline")
+        try require(OCRHighlighterGesture.isRegion(points: box(CGRect(x: 40, y: 200, width: 200, height: 120))), "large box rejected")
+        let circle = (0...48).map { i -> CGPoint in
+            let a = CGFloat(i) / 48 * 2 * .pi
+            return CGPoint(x: 180 + cos(a) * 90, y: 300 + sin(a) * 30)
+        }
+        try require(OCRHighlighterGesture.isRegion(points: circle), "oval rejected")
+        // Three sides and a bit: still a box someone did not quite close.
+        try require(OCRHighlighterGesture.isRegion(points: trace([CGPoint(x: 40, y: 200), CGPoint(x: 300, y: 200),
+            CGPoint(x: 300, y: 230), CGPoint(x: 40, y: 230), CGPoint(x: 40, y: 212)])), "unclosed box rejected")
+        // Underlines, including ones scrubbed back and forth over a line, stay underlines.
+        try require(!OCRHighlighterGesture.isRegion(points: trace([CGPoint(x: 40, y: 200), CGPoint(x: 300, y: 202)])), "underline read as box")
+        try require(!OCRHighlighterGesture.isRegion(points: trace([CGPoint(x: 40, y: 200), CGPoint(x: 300, y: 204),
+            CGPoint(x: 300, y: 210), CGPoint(x: 44, y: 214)])), "back-and-forth read as box")
+        try require(!OCRHighlighterGesture.isRegion(points: trace([CGPoint(x: 40, y: 200), CGPoint(x: 300, y: 200),
+            CGPoint(x: 300, y: 212), CGPoint(x: 40, y: 212), CGPoint(x: 40, y: 224), CGPoint(x: 300, y: 224)])), "zigzag read as box")
+        // A tiny loop is too small to be a box.
+        try require(!OCRHighlighterGesture.isRegion(points: box(CGRect(x: 40, y: 200, width: 30, height: 6))), "tiny loop read as box")
+        print("PASS box vs underline on ink bounds and turning")
+
         // Optional private screenshot: report counts only; do not save book text or the image.
         if CommandLine.arguments.count > 2 {
             let image = NSImage(contentsOfFile: CommandLine.arguments[2])!

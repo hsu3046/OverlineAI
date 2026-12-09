@@ -2473,32 +2473,12 @@ private struct CaptureStage: View {
         case .line:
             return OCRHighlighterGesture.isValidLine(bounds: bounds, pathLength: length)
         case .region:
-            return bounds.width >= 64 &&
-                bounds.height >= 38 &&
-                length >= 120
+            return OCRHighlighterGesture.isRegion(points: points)
         }
     }
 
     private func cameraGestureSelectionMode(in size: CGSize) -> CameraGestureSelectionMode {
-        let points = selectionGesturePoints(in: size)
-        guard points.count >= 8 else { return .line }
-
-        let bounds = boundingRect(for: points)
-        let minimumDimension = min(bounds.width, bounds.height)
-        let maximumDimension = max(bounds.width, bounds.height)
-        guard bounds.width >= 64, bounds.height >= 38, minimumDimension / max(maximumDimension, 1) >= 0.18 else {
-            return .line
-        }
-
-        let length = pathLength(for: points)
-        let closureDistance = points.first.flatMap { firstPoint in
-            points.last.map { distance(from: firstPoint, to: $0) }
-        } ?? .greatestFiniteMagnitude
-        let closedLoop = closureDistance <= max(minimumDimension * 0.78, 42)
-        let hasLoopLength = length >= maximumDimension * 2.05
-        let boxedArea = gestureTouchesRegionEdges(points, in: bounds) && length >= maximumDimension * 2.2
-
-        return (hasLoopLength && (closedLoop || boxedArea)) ? .region : .line
+        OCRHighlighterGesture.isRegion(points: selectionGesturePoints(in: size)) ? .region : .line
     }
 
     private func cameraRegionSelectionContains(line: CameraRecognizedTextLine, in size: CGSize) -> Bool {
@@ -2512,12 +2492,19 @@ private struct CaptureStage: View {
     ) -> Bool {
         guard points.count >= 3 else { return false }
 
-        let bounds = boundingRect(for: points).insetBy(dx: -10, dy: -10)
+        // The drawn box is already corrected to the outer edge of the ink; growing it further
+        // would reach the centres of the lines just above and below a tight box.
+        let bounds = boundingRect(for: points)
         let lineRect = line.displayRect(in: size)
         guard bounds.intersects(lineRect) else { return false }
 
         let center = CGPoint(x: lineRect.midX, y: lineRect.midY)
-        let samplePoints = line.displaySamplePoints(in: size) + [center]
+        // The box now reaches the outer edge of the ink, so a neighbouring line can poke into it.
+        // Count a line only where its centre line (across the text) is inside; along the line any
+        // part will do, so a box around a phrase still picks up that line.
+        let samplePoints = (line.displaySamplePoints(in: size) + [center]).map { point in
+            line.isVertical ? CGPoint(x: center.x, y: point.y) : CGPoint(x: point.x, y: center.y)
+        }
         let insidePolygon = samplePoints.contains { point in
             bounds.contains(point) && pointInPolygon(point, polygon: points)
         }
@@ -2526,7 +2513,7 @@ private struct CaptureStage: View {
             return true
         }
 
-        return bounds.contains(center) && gestureTouchesRegionEdges(points, in: bounds.insetBy(dx: 10, dy: 10))
+        return bounds.contains(center) && gestureTouchesRegionEdges(points, in: bounds)
     }
 
     private func selectionGesturePoints(in size: CGSize) -> [CGPoint] {
@@ -2588,7 +2575,8 @@ private struct CaptureStage: View {
     }
 
     private func correctedRegionPoints(from points: [CGPoint]) -> [CGPoint] {
-        let bounds = boundingRect(for: points).insetBy(dx: -6, dy: -6)
+        // The selection reaches the outer edge of the ink, not the inside of the drawn loop.
+        let bounds = OCRHighlighterGesture.inkBounds(of: boundingRect(for: points))
         guard bounds.width > 0, bounds.height > 0 else { return points }
 
         if shouldCorrectRegionAsOval(points, bounds: bounds) {
@@ -3177,6 +3165,11 @@ private enum CameraPrimaryCaptureAction: Equatable {
     case drawnHighlights(Int)
     case selectedText
 
+    var isDrawnHighlights: Bool {
+        if case .drawnHighlights = self { return true }
+        return false
+    }
+
     var title: String {
         switch self {
         case .capture: String(localized: LocalizedStringResource("글 캡처", locale: AppLocale.uiLocale))
@@ -3214,12 +3207,11 @@ private struct CameraPrimaryCaptureControls: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            if action != .capture && showsGuidance && tutorial?.step != .selection {
+            // Collected highlights need no hint: the save button already shows the count.
+            if action != .capture && !action.isDrawnHighlights && showsGuidance && tutorial?.step != .selection {
                 Group {
                     if action == .markedText {
                         Text("이미 표시한 \(markedPassageCount)곳을 찾았어요 · 직접 그으면 바뀌어요")
-                    } else if case .drawnHighlights = action {
-                        Text("다른 곳도 그어 더할 수 있어요 · 지우개는 하나씩 되돌려요")
                     } else {
                         Text("밑줄이나 네모를 그려서 원하는 문장을 선택")
                     }
